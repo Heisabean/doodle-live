@@ -133,3 +133,24 @@ Assessment:
 - Smirk follow-ups: in both pairs the SVG diff shows only the #eyes and #mouth elements changed, so everything else is identical. The eyes became half-lidded with pupils shifted sideways. The mouth became a gently slanted or asymmetric curve. It reads as a mild smirk, not a bold one-sided grin.
 - Style: still mostly clean, smooth vector shapes. Round line caps are present, but there is little wobble, hatching or sketch texture. The hand-drawn goal is only partly met.
 - Risk: `auto` routed one follow-up to glm-5p3, which took 11.8 s. That breaks the "ultra-fast" story for that request.
+
+
+## Canonical hero lock (Dec 15, 2026, ~21:14 KST)
+
+Heebin chose docs/live-test/tuned/tuned-hero-1-smirk.svg as the canonical hero. Nexus session 6 (21:12 KST):
+- Saved it byte-for-byte as src/examples/hero-cat.svg, exported as HERO_CAT_SVG.
+- Replay mode now streams this character (checked locally: the DRAW_REPLAY=1 response equals hero-cat.svg).
+- Fresh prompts that mention a cat (cat / 고양이) get the reference SVG as an anchor turn.
+- The cat template in the system prompt now describes the reference.
+
+Live run: 3 fresh "우비 입은 심술쟁이 고양이" generations through the real /api/draw on dev port 5179.
+
+| request | served model | first shape ms | complete ms | elements | complete |
+|---|---|---|---|---|---|
+| locked-hero-1 | deepseek-v4p1-flash-1017-ultrafast | 1311 | 2236 | 38 | yes |
+| locked-hero-2 | deepseek-v4p1-flash-1017-ultrafast | 1087 | 1968 | 38 | yes |
+| locked-hero-3 | glm-5p3-flash | 1997 | 9582 | 38 | yes |
+
+Result: all 3 are near-copies of the reference. Each has the same 38 elements in the same order, the same palette, and the same features: rabbit-like ears with pink insides, hood ring, gray face, half-lidded sideways eyes, sneering smirk, button raincoat, feet, tail on the right, arm nub on the left. Coordinates differ from the reference by only about 0–4 px, which is invisible at normal size. The contact sheet (reference first) looks identical across all four.
+Caveat: because the anchor is so strong, fresh generations are effectively redraws of the reference. Other prompts that mention a cat will also be pulled toward this design.
+Latency: glm-5p3-flash took 9.6 s, the second slow `auto` route after glm-5p3 (11.8 s) last time.

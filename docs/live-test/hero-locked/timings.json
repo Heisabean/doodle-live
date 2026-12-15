@@ -1,0 +1,35 @@
+[
+ {
+  "name": "locked-hero-1",
+  "status": 200,
+  "model": "deepseek-v4p1-flash-1017-ultrafast",
+  "replay": null,
+  "firstShapeMs": 1311,
+  "totalMs": 2236,
+  "chars": 4327,
+  "elements": 38,
+  "hasSvgEnd": true
+ },
+ {
+  "name": "locked-hero-2",
+  "status": 200,
+  "model": "deepseek-v4p1-flash-1017-ultrafast",
+  "replay": null,
+  "firstShapeMs": 1087,
+  "totalMs": 1968,
+  "chars": 4325,
+  "elements": 38,
+  "hasSvgEnd": true
+ },
+ {
+  "name": "locked-hero-3",
+  "status": 200,
+  "model": "glm-5p3-flash",
+  "replay": null,
+  "firstShapeMs": 1997,
+  "totalMs": 9582,
+  "chars": 4325,
+  "elements": 38,
+  "hasSvgEnd": true
+ }
+]

@@ -229,3 +229,10 @@ Time: Session 6 at 21:13 KST (Claude Code headless, evening). No live API call w
 - Fresh generations whose prompt mentions a cat ("cat" case-insensitive or "고양이") are anchored on the reference: user message presenting the reference → assistant message with HERO_CAT_SVG → the user prompt plus "same design, fresh drawing, default sneering smirk" (CAT_REFERENCE_INSTRUCTION / CAT_ANCHOR_INSTRUCTION / buildFreshMessages in api/draw.ts). Non-cat prompts and follow-ups (previousSvg) are unchanged; limits, rate limit, reasoning_effort none and x-doodle-model untouched.
 - Rewrote the cat hero template in prompts/system.md and src/prompt.ts to describe the reference exactly: rabbit-like ears with pink #e58a8a insides, #f2c14e hood ring with #e0a92e rim accents, round gray #9aa0aa face, pink triangle nose, default half-lidded sideways glance with one-sided sneering smirk, center seam + two side seams + two round buttons, gray feet, gray curled tail on the right, arm nub on the left, head/hood top ~60% and body bottom ~35%. The pointed-ears / grumpy-frown default wording is gone; a grumpy frown is now only a follow-up example, still confined to #eyes/#mouth.
 - Tests: 59 passed (6 files) — hero export identity, replay equality and hero features, cat-anchor vs non-cat vs follow-up message shapes, prompt wording (rabbit-like ears, pink insides, smirk default). `npm run build` (tsc --noEmit + vite build) passed.
+
+
+## 2026-12-15 — canonical hero character locked
+
+Time: Session 6 at 21:12 KST (Claude Code headless via the per-project Nexus settings; global harness stays off).
+- Canonical hero (Heebin's pick, tuned-hero-1-smirk) saved as src/examples/hero-cat.svg/.ts and used by the labelled replay. Fresh cat prompts are anchored on the reference. The system prompt describes the reference design. 59 tests passed, build passed. Commit cb05ce9.
+- Operator live run: 3 fresh hero generations, all near-identical to the reference (same 38 elements, coordinates within ~0–4 px). Served by deepseek-v4p1-flash-1017-ultrafast (2.2 s, 2.0 s) and glm-5p3-flash (9.6 s). See docs/model-check.md and docs/live-test/hero-locked/.
