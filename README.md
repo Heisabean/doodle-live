@@ -77,6 +77,46 @@ A configured key keeps live mode the default.
 5. `src/App.tsx` renders the sanitized drawing, cancels stale requests with
    `AbortController`, keeps the last good render on error, and shows the HUD.
 
+## Line boil, follow-ups and sprite sheet export
+
+- **Line boil** (`src/boil/frames.ts`): `buildBoilFrames(svg)` wraps the
+  sanitized character in 3 frames, each with an `feTurbulence` +
+  `feDisplacementMap` filter (seeds 3 / 11 / 23, baseFrequency 0.028,
+  numOctaves 2, scale 6). The filters are added by the app *after*
+  sanitizing; model-supplied `<defs>`/`<filter>`/`filter="url(...)"` are still
+  stripped. The stage's **Boil** toggle cycles the 3 frames at 8 fps.
+- **Follow-ups**: once a complete drawing exists (`</svg>` seen), **Smirk** and
+  **Grumpy** POST `{ input: "same cat, now smirking" | "same cat, now grumpy",
+  previousSvg }` to `/api/draw`, streaming into the same stage with the same
+  last-good-render and abort-on-new-click behaviour. They stay disabled for
+  partial/stopped streams.
+- **Sprite sheet export** (`src/export/spritesheet.ts`):
+  `composeSpriteSheetSvg(frames)` builds a 1536x512 SVG with 3 tiles at
+  x = 0 / 512 / 1024 (transparent by default, optional white background);
+  `exportSpriteSheet(svg)` rasterizes it through the browser Image + canvas
+  path and returns `{ blob, tiles, sheetSvg }`. The **Export sprite sheet
+  (PNG)** button downloads `doodle-live-sheet.png`.
+- **Progress UX**: while busy the page shows elapsed seconds, a phase label
+  ("waiting for first shape" / "drawing" / "finishing"), the served model
+  (`x-doodle-model`) and a "first route was slow - retried" note when
+  `x-doodle-attempts` is 2. The chosen pose (`x-doodle-pose`) appears as a
+  small stage label. If the stream ends without `</svg>` the page keeps the
+  last good render and says "Stopped early - kept the last good drawing."
+
+### Boil verification (real browser)
+
+```bash
+node scripts/verify-boil.mjs
+```
+
+Builds the app, serves it with `vite preview`, opens `/?selftest=1` in headless
+Google Chrome (no network, no API), runs the real export canvas path on
+`src/examples/hero-cat.svg`, writes `docs/sprite-sheet-hero.png` and
+`docs/boil-verification.md`, and fails if any tile is empty or any tile pair
+differs in fewer than 0.5% of character pixels. Current result: 10.7–11.1% of
+character pixels differ between tile pairs. Known risk: only Chrome was
+verified; Safari/Firefox canvas rasterization of SVG filters may differ.
+
 ## Safety and cost limits
 
 - The API key is read from `process.env.FIREWORKS_API_KEY` on the server only.
