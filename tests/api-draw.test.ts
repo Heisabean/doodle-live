@@ -61,6 +61,7 @@ function upstreamBody(fetchMock: ReturnType<typeof mockFetch>): {
   max_tokens: number;
   stream: boolean;
   model: string;
+  reasoning_effort?: string;
   messages: Array<{ role: string; content: string }>;
 } {
   const init = fetchMock.mock.calls[0]?.[1];
@@ -78,6 +79,7 @@ beforeEach(() => {
   delete process.env.DRAW_MAX_TOKENS;
   delete process.env.DRAW_REPLAY;
   delete process.env.DRAW_REPLAY_DELAY_MS;
+  delete process.env.DRAW_REASONING_EFFORT;
 });
 
 afterEach(() => {
@@ -164,6 +166,39 @@ describe('POST /api/draw', () => {
 
     expect(DEFAULT_MODEL).toBe('auto');
     expect(upstreamBody(fetchMock).model).toBe('auto');
+  });
+
+  it('sends reasoning_effort "none" by default', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    const response = await handler(makeRequest('a grumpy cat'));
+    await response.text();
+
+    expect(upstreamBody(fetchMock).reasoning_effort).toBe('none');
+  });
+
+  it('omits reasoning_effort when DRAW_REASONING_EFFORT=default', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_REASONING_EFFORT = 'default';
+    const fetchMock = mockFetch();
+
+    const response = await handler(makeRequest('a grumpy cat'));
+    await response.text();
+
+    expect(upstreamBody(fetchMock).reasoning_effort).toBeUndefined();
+    expect('reasoning_effort' in upstreamBody(fetchMock)).toBe(false);
+  });
+
+  it('sends DRAW_REASONING_EFFORT as the reasoning_effort level', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_REASONING_EFFORT = 'low';
+    const fetchMock = mockFetch();
+
+    const response = await handler(makeRequest('a grumpy cat'));
+    await response.text();
+
+    expect(upstreamBody(fetchMock).reasoning_effort).toBe('low');
   });
 
   it('forwards previousSvg as a prior assistant message', async () => {

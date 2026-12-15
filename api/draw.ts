@@ -15,6 +15,13 @@ export const FIREWORKS_CHAT_URL =
 // 'auto' lets the Fireworks router pick an underlying model per request; the
 // Nexus Pro key only accepts 'auto' at the chat-completions endpoint.
 export const DEFAULT_MODEL = 'auto';
+/**
+ * Reasoning models behind the 'auto' router emit reasoning_content ("thinking")
+ * by default, and those tokens count against max_tokens — which truncated the
+ * SVG mid-element (finish_reason "length"). Disabling reasoning by default
+ * keeps the whole output budget for the SVG itself.
+ */
+export const DEFAULT_REASONING_EFFORT = 'none';
 export const DEFAULT_MAX_TOKENS = 2500;
 export const HARD_MAX_TOKENS = 4000;
 export const MAX_INPUT_CHARS = 200;
@@ -79,6 +86,18 @@ export function getMaxTokens(): number {
   const raw = Number(process.env.DRAW_MAX_TOKENS);
   if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_MAX_TOKENS;
   return Math.min(Math.floor(raw), HARD_MAX_TOKENS);
+}
+
+/**
+ * reasoning_effort sent upstream. DRAW_REASONING_EFFORT overrides the default;
+ * the literal value "default" (case-insensitive) omits the parameter entirely,
+ * and an empty value falls back to the default. Returns null when omitted.
+ */
+export function getReasoningEffort(): string | null {
+  const configured = process.env.DRAW_REASONING_EFFORT?.trim();
+  if (!configured) return DEFAULT_REASONING_EFFORT;
+  if (configured.toLowerCase() === 'default') return null;
+  return configured;
 }
 
 /**
@@ -426,6 +445,7 @@ export default async function handler(request: Request): Promise<Response> {
 
   const model = getModel();
   const maxTokens = getMaxTokens();
+  const reasoningEffort = getReasoningEffort();
 
   const messages: Array<{ role: string; content: string }> = [
     { role: 'system', content: SYSTEM_PROMPT },
@@ -454,6 +474,9 @@ export default async function handler(request: Request): Promise<Response> {
         stream: true,
         max_tokens: maxTokens,
         temperature: 0.7,
+        ...(reasoningEffort !== null
+          ? { reasoning_effort: reasoningEffort }
+          : {}),
         messages,
       }),
       signal: request.signal,

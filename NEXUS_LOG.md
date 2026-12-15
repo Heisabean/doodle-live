@@ -113,3 +113,40 @@ Verification:
 - `scripts/model-check.mjs` argument parsing checked without a key
   (`--repeat x` and `--bogus` exit 1 with usage; valid flags fall through to
   the key check). Live runs still pending a normal serverless key.
+
+## Session 4 — 2026-12-15 evening KST
+
+Time: 2026-12-15 evening KST (Claude Code headless via Nexus, session 4)
+Model: Nexus Auto router (auto[1m])
+
+Finding (operator live test through `POST /api/draw` with model `auto`, served
+by `deepseek-v4p1-flash-1017-ultrafast`): the model emits `reasoning_content`
+("thinking") by default, and those reasoning tokens count against
+`max_tokens`. The result was `finish_reason: "length"` with the SVG cut off
+mid-element — 3 of 4 hero/follow-up outputs lacked `</svg>` and one follow-up
+returned 0 chars. A direct request with `"reasoning_effort": "none"` produced
+0 reasoning characters, `finish_reason: "stop"`, a complete `</svg>`, in ~2 s.
+`"thinking": {"type": "disabled"}` also worked.
+
+Done:
+- `api/draw.ts`: sends `reasoning_effort: "none"` in the upstream body by
+  default (`DEFAULT_REASONING_EFFORT`). New `getReasoningEffort()` reads
+  `DRAW_REASONING_EFFORT`: unset/empty → `"none"`, the literal `default`
+  (case-insensitive) → the parameter is omitted, any other value (e.g. `low`,
+  `medium`) → sent as-is. `max_tokens` limits, the 200-character input cap,
+  10 req/min/IP rate limit, replay mode, `previousSvg` and `x-doodle-model`
+  are unchanged.
+- `scripts/model-check.mjs`: same `reasoning_effort` handling (same env var,
+  same default). Each run now records the final SSE chunk's `finish_reason`
+  in `results.json` (`finishReason`) and the printed table (`finish` column),
+  and runs with `finish_reason: "length"` are listed under a "Truncated"
+  section so budget exhaustion is visible.
+- Tests: 3 new cases in `tests/api-draw.test.ts` — default body includes
+  `reasoning_effort: "none"`, `DRAW_REASONING_EFFORT=default` omits the key
+  entirely, and `DRAW_REASONING_EFFORT=low` is forwarded. Fetch stays mocked;
+  no live Fireworks request was made.
+
+Verification:
+- `npm test` — 43 passed (5 files).
+- `npm run build` — `tsc --noEmit` and `vite build` pass.
+- Live check not run in this session (no live API calls).

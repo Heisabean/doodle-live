@@ -11,6 +11,11 @@
  *   --follow-up    after each hero run, send "same cat, now smirking" with
  *                  the previous SVG as conversation context
  *
+ * reasoning_effort defaults to "none" (thinking tokens otherwise count against
+ * max_tokens and truncate the SVG). Set DRAW_REASONING_EFFORT=low|medium|high
+ * to try another level, or DRAW_REASONING_EFFORT=default to omit the parameter.
+ * Each run records the final SSE chunk's finish_reason so truncation is visible.
+ *
  * With no model ids the script uses "auto", the only model the Nexus Pro key
  * accepts. The key is read from the environment only. It is never printed, and
  * request headers are never written to disk. This script makes real network
@@ -29,6 +34,17 @@ const API_URL = 'https://api.fireworks.ai/inference/v1/chat/completions';
 const DEFAULT_MODEL = 'auto';
 const MAX_TOKENS = 1500;
 const TEMPERATURE = 0.7;
+// Mirrors api/draw.ts: reasoning tokens count against max_tokens and truncate
+// the SVG, so reasoning is disabled by default. DRAW_REASONING_EFFORT can set
+// another level, or "default" to omit the parameter entirely.
+const DEFAULT_REASONING_EFFORT = 'none';
+
+function getReasoningEffort() {
+  const configured = process.env.DRAW_REASONING_EFFORT?.trim();
+  if (!configured) return DEFAULT_REASONING_EFFORT;
+  if (configured.toLowerCase() === 'default') return null;
+  return configured;
+}
 
 const PROMPTS = [
   '우비 입은 심술쟁이 고양이',
@@ -374,6 +390,8 @@ async function runPrompt(model, prompt, systemPrompt, options = {}) {
   let firstElementMs = null;
   let tokens = null;
   let servedModel = null;
+  let finishReason = null;
+  const reasoningEffort = getReasoningEffort();
 
   try {
     const response = await fetch(API_URL, {
@@ -387,6 +405,7 @@ async function runPrompt(model, prompt, systemPrompt, options = {}) {
         stream: true,
         max_tokens: MAX_TOKENS,
         temperature: TEMPERATURE,
+        ...(reasoningEffort !== null ? { reasoning_effort: reasoningEffort } : {}),
         messages,
       }),
     });
@@ -406,6 +425,7 @@ async function runPrompt(model, prompt, systemPrompt, options = {}) {
         totalMs: round(performance.now() - started),
         chars: 0,
         tokens: null,
+        finishReason: null,
         valid: false,
         reasons: [error],
       };
@@ -420,6 +440,7 @@ async function runPrompt(model, prompt, systemPrompt, options = {}) {
         totalMs: round(performance.now() - started),
         chars: 0,
         tokens: null,
+        finishReason: null,
         valid: false,
         reasons: ['empty response body'],
       };
@@ -451,6 +472,11 @@ async function runPrompt(model, prompt, systemPrompt, options = {}) {
               ) {
                 tokens = event.usage.completion_tokens;
               }
+              const chunkFinish = event.choices?.[0]?.finish_reason;
+              if (typeof chunkFinish === 'string' && chunkFinish.length > 0) {
+                // Only the final SSE chunk carries finish_reason.
+                finishReason = chunkFinish;
+              }
               const streamedModel = sanitizeModelName(event.model);
               if (streamedModel) servedModel = streamedModel;
               const delta = event.choices?.[0]?.delta?.content;
@@ -479,6 +505,7 @@ async function runPrompt(model, prompt, systemPrompt, options = {}) {
       totalMs: round(performance.now() - started),
       chars: text.length,
       tokens,
+      finishReason,
       valid: validation.valid,
       reasons: validation.reasons,
       svg: extractSvg(text),
@@ -492,6 +519,7 @@ async function runPrompt(model, prompt, systemPrompt, options = {}) {
       totalMs: round(performance.now() - started),
       chars: text.length,
       tokens,
+      finishReason,
       valid: false,
       reasons: [error instanceof Error ? error.message : String(error)],
       svg: extractSvg(text),
@@ -512,6 +540,7 @@ function printTable(results) {
         total: run.totalMs ?? '—',
         chars: run.chars ?? 0,
         tokens: run.tokens ?? '—',
+        finish: run.finishReason ?? '—',
         valid: run.valid ? 'yes' : 'no',
         error: run.error ?? '',
       });
@@ -526,6 +555,7 @@ function printTable(results) {
     total: 9,
     chars: 7,
     tokens: 6,
+    finish: 8,
     valid: 5,
   };
 
@@ -538,6 +568,7 @@ function printTable(results) {
       String(cells.total).padStart(widths.total),
       String(cells.chars).padStart(widths.chars),
       String(cells.tokens).padStart(widths.tokens),
+      String(cells.finish).padStart(widths.finish),
       String(cells.valid).padStart(widths.valid),
     ].join('  ');
 
@@ -550,6 +581,7 @@ function printTable(results) {
       total: 'total ms',
       chars: 'chars',
       tokens: 'tokens',
+      finish: 'finish',
       valid: 'valid',
     }),
   );
@@ -560,6 +592,16 @@ function printTable(results) {
     console.log('\nFailures:');
     for (const row of failures) {
       console.log(`${row.model} #${row.n} (${row.file}): ${row.error}`);
+    }
+  }
+
+  // finish_reason "length" means the token budget ran out mid-SVG, usually
+  // because reasoning_content ate it — call that out even when the SVG parses.
+  const truncated = rows.filter((row) => row.finish === 'length');
+  if (truncated.length > 0) {
+    console.log('\nTruncated (finish_reason "length"):');
+    for (const row of truncated) {
+      console.log(`${row.model} #${row.n} (${row.file})`);
     }
   }
 }
