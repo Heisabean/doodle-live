@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import handler, {
+  CAT_ANCHOR_INSTRUCTION,
+  CAT_REFERENCE_INSTRUCTION,
   CONTINUATION_INSTRUCTION,
   DEFAULT_MAX_TOKENS,
   DEFAULT_MODEL,
@@ -7,8 +9,10 @@ import handler, {
   MAX_INPUT_CHARS,
   MAX_PREVIOUS_SVG_CHARS,
   RATE_LIMIT_MAX,
+  mentionsCat,
   resetRateLimit,
 } from '../api/draw';
+import { HERO_CAT_SVG } from '../src/examples/hero-cat';
 
 const originalFetch = globalThis.fetch;
 const originalEnv = { ...process.env };
@@ -227,6 +231,99 @@ describe('POST /api/draw', () => {
     expect(body.messages[1]?.content).toBe(previousSvg);
     expect(body.messages[2]?.content).toContain('same cat, now smirking');
     expect(body.messages[2]?.content).toContain(CONTINUATION_INSTRUCTION);
+  });
+
+  it('anchors a fresh cat prompt on the canonical hero reference', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    const response = await handler(
+      makeRequest('a grumpy cat in a raincoat', '203.0.113.30'),
+    );
+    await response.text();
+
+    const body = upstreamBody(fetchMock);
+    expect(body.messages.map((message) => message.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'user',
+    ]);
+    expect(body.messages[1]?.content).toBe(CAT_REFERENCE_INSTRUCTION);
+    expect(body.messages[2]?.content).toBe(HERO_CAT_SVG);
+    expect(body.messages[3]?.content).toContain('a grumpy cat in a raincoat');
+    expect(body.messages[3]?.content).toContain(CAT_ANCHOR_INSTRUCTION);
+    // The anchor asks for the same design; the reference carries the smirk.
+    expect(CAT_ANCHOR_INSTRUCTION.toLowerCase()).toContain('sneering smirk');
+    expect(CAT_ANCHOR_INSTRUCTION.toLowerCase()).toContain('same design');
+  });
+
+  it('anchors Korean 고양이 prompts too, case-insensitively', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    const response = await handler(
+      makeRequest('우비 입은 심술쟁이 고양이', '203.0.113.31'),
+    );
+    await response.text();
+
+    const body = upstreamBody(fetchMock);
+    expect(body.messages.map((message) => message.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'user',
+    ]);
+    expect(body.messages[2]?.content).toBe(HERO_CAT_SVG);
+    expect(mentionsCat('CAT')).toBe(true);
+    expect(mentionsCat('a dog')).toBe(false);
+  });
+
+  it('leaves non-cat fresh prompts unanchored', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    const response = await handler(
+      makeRequest('a friendly dinosaur', '203.0.113.32'),
+    );
+    await response.text();
+
+    const body = upstreamBody(fetchMock);
+    expect(body.messages.map((message) => message.role)).toEqual([
+      'system',
+      'user',
+    ]);
+    expect(body.messages[1]?.content).toBe('a friendly dinosaur');
+    expect(JSON.stringify(body.messages)).not.toContain(HERO_CAT_SVG);
+    expect(JSON.stringify(body.messages)).not.toContain(
+      CAT_ANCHOR_INSTRUCTION,
+    );
+  });
+
+  it('does not anchor cat follow-ups; only eyes and mouth change', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+    const previousSvg = '<svg viewBox="0 0 512 512"><circle r="4"/></svg>';
+
+    const response = await handler(
+      makeRequest('same cat, now a grumpy frown', '203.0.113.33', {
+        previousSvg,
+      }),
+    );
+    await response.text();
+
+    const body = upstreamBody(fetchMock);
+    expect(body.messages.map((message) => message.role)).toEqual([
+      'system',
+      'assistant',
+      'user',
+    ]);
+    expect(body.messages[1]?.content).toBe(previousSvg);
+    expect(body.messages[2]?.content).toContain(CONTINUATION_INSTRUCTION);
+    expect(JSON.stringify(body.messages)).not.toContain(HERO_CAT_SVG);
+    expect(JSON.stringify(body.messages)).not.toContain(
+      CAT_ANCHOR_INSTRUCTION,
+    );
   });
 
   it('rejects previousSvg longer than the cap without calling upstream', async () => {

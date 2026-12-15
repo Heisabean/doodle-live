@@ -37,22 +37,40 @@ describe('system prompt contract', () => {
     expect(SYSTEM_PROMPT.toLowerCase()).toContain('href');
   });
 
-  it('fixes the raincoat-cat hero template and its palette', () => {
+  it('fixes the raincoat-cat hero template on the canonical reference', () => {
     for (const phrase of [
       'hood',
-      'pointed cat ears',
-      'furrowed brows',
-      'frown',
-      'zipper',
-      'paws',
+      'rabbit-like ears',
+      'pink (#e58a8a) insides',
+      'ring around the head',
+      'round gray (#9aa0aa) face',
+      'pink triangle nose',
+      'half-lidded eyes glancing sideways',
+      'one-sided sneering smirk',
+      'center seam line',
+      'two round #e0a92e buttons',
+      'gray curled tail on the right',
+      'arm nub',
+      'top ~60%',
+      'bottom ~35%',
       'front view',
-      '(256, 200)',
     ]) {
       expect(SYSTEM_PROMPT.toLowerCase()).toContain(phrase.toLowerCase());
     }
     for (const color of ['#f2c14e', '#e0a92e', '#9aa0aa', '#2b2b2b', '#e58a8a']) {
       expect(SYSTEM_PROMPT).toContain(color);
     }
+    // The earlier pointed-ears / grumpy-frown default wording is gone; the
+    // smirk is now the default and a frown is only a follow-up example.
+    expect(SYSTEM_PROMPT).not.toContain('pointed cat ears');
+    expect(SYSTEM_PROMPT).not.toContain('Grumpy face');
+  });
+
+  it('keeps expression follow-ups scoped to eyes and mouth', () => {
+    expect(SYSTEM_PROMPT).toContain('id="eyes"');
+    expect(SYSTEM_PROMPT).toContain('id="mouth"');
+    expect(SYSTEM_PROMPT.toLowerCase()).toContain('change only #eyes and #mouth');
+    expect(SYSTEM_PROMPT.toLowerCase()).toContain('grumpy frown');
   });
 
   it('describes the smirk follow-up edit', () => {

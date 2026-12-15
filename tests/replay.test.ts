@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import handler, { REPLAY_HEADER, resetRateLimit } from '../api/draw';
 import { SvgStreamParser } from '../src/svg/stream';
 import { sanitizeSvg } from '../src/svg/sanitize';
+import { HERO_CAT_SVG } from '../src/examples/hero-cat';
 
 const originalEnv = { ...process.env };
 const SHAPE_RE = /<(path|circle|ellipse|rect|polygon|polyline|line)\b/g;
@@ -74,5 +75,25 @@ describe('replay stream', () => {
 
     const shapeCount = (clean.match(SHAPE_RE) ?? []).length;
     expect(shapeCount).toBeGreaterThanOrEqual(5);
+  });
+
+  it('streams the canonical hero cat exactly', async () => {
+    const response = await handler(replayRequest());
+
+    expect(response.status).toBe(200);
+    await expect(response.text()).resolves.toBe(HERO_CAT_SVG);
+  });
+
+  it('shows the hero cat features (rabbit-like pink ears, smirk, buttons)', async () => {
+    const response = await handler(replayRequest());
+    const text = await response.text();
+
+    // Pink ear insides out of the yellow hood.
+    expect(text).toContain('fill="#e58a8a"');
+    expect(text).toContain('fill="#f2c14e"');
+    // Gray round face.
+    expect(text).toContain('fill="#9aa0aa"');
+    // Two round buttons on the raincoat.
+    expect((text.match(/<circle cx="256" cy="(356|398)" r="7"/g) ?? []).length).toBe(2);
   });
 });

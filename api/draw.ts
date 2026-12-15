@@ -8,7 +8,7 @@
  * logged, echoed, or included in any response.
  */
 import { SYSTEM_PROMPT } from '../src/prompt';
-import { RAINCOAT_CAT_SVG } from '../src/examples/raincoat-cat';
+import { HERO_CAT_SVG } from '../src/examples/hero-cat';
 
 export const FIREWORKS_CHAT_URL =
   'https://api.fireworks.ai/inference/v1/chat/completions';
@@ -49,6 +49,46 @@ const RATE_LIMIT_MESSAGE = 'Too many requests. Try again in a minute.';
  */
 export const CONTINUATION_INSTRUCTION =
   'This is a follow-up to your previous drawing. Copy the previous SVG and keep the exact same character identity, shapes, palette, positions, element count and element order. Change ONLY the elements inside <g id="eyes"> and <g id="mouth"> to match the new request. For a smirk: make the mouth one-sided and asymmetric (one corner lifted, the other flat or slightly down), lower the upper eyelids so the eyes are half-lidded (pupils may look sideways), and relax the brows or raise one brow. Do not redraw, reorder or add anything else. Return the complete updated SVG.';
+
+/**
+ * A fresh generation whose prompt mentions a cat (English "cat"
+ * case-insensitively, or Korean "고양이") is anchored on the canonical hero
+ * character: a user turn presenting the reference, an assistant turn with the
+ * reference SVG, then the real prompt asking for the same design again.
+ */
+export const CAT_REFERENCE_INSTRUCTION =
+  'Here is the canonical hero character reference. Reproduce this exact character design.';
+export const CAT_ANCHOR_INSTRUCTION =
+  "Draw the canonical hero character again, same design, fresh drawing; default expression is the reference's sneering smirk unless the request asks for another expression.";
+
+/** True when the prompt mentions a cat in English or Korean. */
+export function mentionsCat(input: string): boolean {
+  return /\bcat/i.test(input) || input.includes('고양이');
+}
+
+/**
+ * Fresh (no previousSvg) cat prompts are anchored on the canonical reference;
+ * every other prompt keeps the plain two-message shape.
+ */
+export function buildFreshMessages(
+  input: string,
+): Array<{ role: string; content: string }> {
+  if (!mentionsCat(input)) {
+    return [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: input },
+    ];
+  }
+  return [
+    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'user', content: CAT_REFERENCE_INSTRUCTION },
+    { role: 'assistant', content: HERO_CAT_SVG },
+    {
+      role: 'user',
+      content: `${input}\n\n${CAT_ANCHOR_INSTRUCTION}`,
+    },
+  ];
+}
 
 type RateBucket = number[];
 const rateBuckets = new Map<string, RateBucket>();
@@ -127,7 +167,7 @@ function sleep(ms: number): Promise<void> {
  * the outline/head arrives first just like a live model stream.
  */
 function replayResponse(request: Request): Response {
-  const chunks = RAINCOAT_CAT_SVG.split(/(?<=\n)/).filter(
+  const chunks = HERO_CAT_SVG.split(/(?<=\n)/).filter(
     (chunk) => chunk.length > 0,
   );
   const delay = getReplayDelay();
@@ -447,19 +487,17 @@ export default async function handler(request: Request): Promise<Response> {
   const maxTokens = getMaxTokens();
   const reasoningEffort = getReasoningEffort();
 
-  const messages: Array<{ role: string; content: string }> = [
-    { role: 'system', content: SYSTEM_PROMPT },
-  ];
-  if (previousSvg !== null) {
-    messages.push({ role: 'assistant', content: previousSvg });
-  }
-  messages.push({
-    role: 'user',
-    content:
-      previousSvg !== null
-        ? `${input}\n\n${CONTINUATION_INSTRUCTION}`
-        : input,
-  });
+  const messages: Array<{ role: string; content: string }> =
+    previousSvg !== null
+      ? [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'assistant', content: previousSvg },
+          {
+            role: 'user',
+            content: `${input}\n\n${CONTINUATION_INSTRUCTION}`,
+          },
+        ]
+      : buildFreshMessages(input);
 
   let upstream: Response;
   try {

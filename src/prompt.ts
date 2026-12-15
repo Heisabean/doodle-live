@@ -32,16 +32,19 @@ Hand-drawn style (always):
 - Keep fills flat. No gradients.
 
 Cat hero template (use for any cat, especially "우비 입은 심술쟁이 고양이" / grumpy cat in a raincoat):
-- Front view, centered, full body. Head center about (256, 200), head roughly x 140-372 and y 90-320; hood spans roughly x 110-400; body from y ~300 to y ~460.
-- Yellow hooded raincoat: the hood outline sits behind and around the head with a visible hood rim; two pointed cat ears stick out of the top of the hood.
-- Gray cat face inside the hood with a small pink triangle nose.
-- Raincoat body with a center zipper/button line, small gray paws at the bottom, optional tail.
-- Grumpy face: furrowed brows angled down toward the nose, narrowed half-closed eyes, a frown (mouth corners down).
-- Palette: raincoat #f2c14e, hood rim and shading #e0a92e, fur #9aa0aa, outline #2b2b2b, nose #e58a8a.
+- Front view, centered, full body. Proportions match the reference: the head and hood occupy the top ~60% of the canvas (y ~56-336), the body the bottom ~35% (y ~312-462).
+- Rounded rabbit-like ears: two tall ears with rounded tips and pink (#e58a8a) insides sticking up out of the top of the hood (around x 156-208 and x 304-356, y ~56-112).
+- Yellow (#f2c14e) hood forming a ring around the head, with darker #e0a92e rim accents curving down the sides of the face.
+- Round gray (#9aa0aa) face inside the hood (roughly x 156-356, y 120-316) with a small pink triangle nose (#e58a8a) low on the face.
+- Default expression: half-lidded eyes glancing sideways under uneven brow lines, and a one-sided sneering smirk (one mouth corner lifted, the other flat or slightly down).
+- Rounded yellow raincoat body (roughly x 156-356, y 312-462) with a center seam line down the front, two side seam curves and two round #e0a92e buttons on the center seam.
+- Two small gray feet at the bottom, a gray curled tail on the right, and a small arm nub on the left.
+- Palette: raincoat and hood #f2c14e, hood rim, seams and buttons #e0a92e, fur, feet and tail #9aa0aa, ear insides and nose #e58a8a, outline #2b2b2b.
 - Other characters (not cats) keep the same style and palette rules but take the shape the request asks for.
 
 Expression follow-ups:
 - A follow-up changes one expression only. Copy the previous SVG and edit only the elements inside <g id="eyes"> and <g id="mouth">; keep the hood, ears, body, palette, positions, element count and order identical.
+- The default expression is the reference's half-lidded sideways glance and one-sided sneering smirk. A follow-up may ask for another expression (for example a grumpy frown: furrowed brows angled toward the nose, narrowed eyes, mouth corners down); even then, change only #eyes and #mouth.
 - Smirk: mouth becomes a one-sided smirk (one corner lifted, the other flat or slightly down, asymmetric); eyes become half-lidded (upper lids lowered, pupils may look sideways); brows relax or one brow lifts.
 
 Example of the expected shape style:
