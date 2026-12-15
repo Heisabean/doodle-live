@@ -1,120 +1,265 @@
-import { useCallback, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import { SvgStreamParser } from './svg/stream';
 import { sanitizeSvg } from './svg/sanitize';
+import { BOIL_FPS, BOIL_FRAME_COUNT, buildBoilFrames } from './boil/frames';
+import { exportSpriteSheet } from './export/spritesheet';
+import {
+  canFollowUp,
+  completionStatus,
+  countShapes,
+  drawPhase,
+  formatElapsed,
+  phaseLabel,
+  readDrawMeta,
+  retryNote,
+  type DrawMeta,
+  type DrawPhase,
+} from './progress';
+import { FOLLOW_UPS, buildFollowUpBody, buildGenerateBody, type FollowUp } from './drawRequest';
+import { runSelftest, type SelftestResult } from './selftest';
 import './App.css';
 
 const DEFAULT_PROMPT = '우비 입은 심술쟁이 고양이';
 const MAX_INPUT_CHARS = 200;
+const BOIL_INTERVAL_MS = Math.round(1000 / BOIL_FPS);
 
 type Hud = {
   firstShapeMs: number | null;
   completeMs: number | null;
 };
 
+const EMPTY_META: DrawMeta = { model: null, attempts: null, pose: null, replay: false };
+
+function isSelftestMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('selftest') === '1';
+}
+
+function SelftestView() {
+  const [result, setResult] = useState<SelftestResult | null>(null);
+  const startedRef = useRef(false);
+
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+    void runSelftest().then(setResult);
+  }, []);
+
+  return (
+    <main className="app">
+      <h1>Doodle Live — boil self-test</h1>
+      {result ? (
+        <pre id="selftest-result">{JSON.stringify(result)}</pre>
+      ) : (
+        <p id="selftest-pending">Running self-test…</p>
+      )}
+    </main>
+  );
+}
+
 export default function App() {
+  const selftest = useMemo(isSelftestMode, []);
+  if (selftest) return <SelftestView />;
+
+  return <DoodleApp />;
+}
+
+function DoodleApp() {
   const [input, setInput] = useState(DEFAULT_PROMPT);
   const [svg, setSvg] = useState('');
   const [status, setStatus] = useState('Ready.');
   const [busy, setBusy] = useState(false);
-  const [replay, setReplay] = useState(false);
+  const [meta, setMeta] = useState<DrawMeta>(EMPTY_META);
+  const [phase, setPhase] = useState<DrawPhase>('waiting');
+  const [elapsedMs, setElapsedMs] = useState(0);
   const [hud, setHud] = useState<Hud>({
     firstShapeMs: null,
     completeMs: null,
   });
+  const [boil, setBoil] = useState(false);
+  const [boilFrame, setBoilFrame] = useState(0);
+  const [lastCompleteSvg, setLastCompleteSvg] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const startedAtRef = useRef<number>(0);
 
-  const generate = useCallback(async () => {
+  const boilFrames = useMemo(() => (svg ? buildBoilFrames(svg) : []), [svg]);
+
+  // Elapsed timer while a request is in flight.
+  useEffect(() => {
+    if (!busy) return;
+    setElapsedMs(performance.now() - startedAtRef.current);
+    const id = setInterval(() => {
+      setElapsedMs(performance.now() - startedAtRef.current);
+    }, 200);
+    return () => clearInterval(id);
+  }, [busy]);
+
+  // Boil preview: cycle the 3 frames at ~8 fps. Cleaned up on toggle, new
+  // generation (svg change) or unmount.
+  useEffect(() => {
+    if (!boil || !svg) {
+      setBoilFrame(0);
+      return;
+    }
+    setBoilFrame(0);
+    const id = setInterval(() => {
+      setBoilFrame((frame) => (frame + 1) % BOIL_FRAME_COUNT);
+    }, BOIL_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [boil, svg]);
+
+  const runDraw = useCallback(
+    async (body: Record<string, unknown>, options: { clearComplete: boolean }) => {
+      // A new click cancels any request still in flight.
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const startedAt = performance.now();
+      startedAtRef.current = startedAt;
+      const parser = new SvgStreamParser();
+      let firstShapeMs: number | null = null;
+      let renderedAnything = false;
+
+      setBusy(true);
+      setStatus('Drawing…');
+      setPhase('waiting');
+      setElapsedMs(0);
+      setMeta(EMPTY_META);
+      setHud({ firstShapeMs: null, completeMs: null });
+      if (options.clearComplete) setLastCompleteSvg('');
+
+      try {
+        const response = await fetch('/api/draw', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          let message = 'Request failed.';
+          try {
+            const data = (await response.json()) as { error?: unknown };
+            if (typeof data?.error === 'string') message = data.error;
+          } catch {
+            // Keep the generic message.
+          }
+          throw new Error(message);
+        }
+
+        if (!response.body) throw new Error('No stream returned.');
+
+        // Response headers: replay label, served model, attempts, pose.
+        setMeta(readDrawMeta(response.headers));
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          const fresh = parser.push(decoder.decode(value, { stream: true }));
+          setPhase(drawPhase(countShapes(parser.all), parser.finished));
+          if (fresh.length === 0) continue;
+
+          const safe = sanitizeSvg(parser.markup());
+          if (safe) {
+            setSvg(safe);
+            renderedAnything = true;
+          }
+
+          if (firstShapeMs === null) {
+            firstShapeMs = performance.now() - startedAt;
+            setHud((current) => ({
+              ...current,
+              firstShapeMs: Math.round(firstShapeMs as number),
+            }));
+          }
+        }
+
+        const finished = parser.finished;
+        if (finished) {
+          const safe = sanitizeSvg(parser.markup());
+          if (safe && /<\/svg>/i.test(safe)) {
+            setLastCompleteSvg(safe);
+          }
+        }
+
+        const completeMs = Math.round(performance.now() - startedAt);
+        setHud((current) => ({ ...current, completeMs }));
+        setStatus(completionStatus({ finished, renderedAnything }));
+      } catch (error) {
+        if ((error as Error).name === 'AbortError') return;
+        setStatus(
+          `Error: ${(error as Error).message} The last good render is kept.`,
+        );
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+          setBusy(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const generate = useCallback(() => {
     const prompt = input.trim();
     if (!prompt) {
       setStatus('Type a character description first.');
       return;
     }
+    void runDraw(buildGenerateBody(prompt), { clearComplete: true });
+  }, [input, runDraw]);
 
-    // A new Generate click cancels any request still in flight.
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+  const followUp = useCallback(
+    (item: FollowUp) => {
+      if (!canFollowUp(lastCompleteSvg)) return;
+      void runDraw(buildFollowUpBody(item, lastCompleteSvg), { clearComplete: false });
+    },
+    [lastCompleteSvg, runDraw],
+  );
 
-    const startedAt = performance.now();
-    const parser = new SvgStreamParser();
-    let firstShapeMs: number | null = null;
-    let renderedAnything = false;
-
-    setBusy(true);
-    setStatus('Drawing…');
-    setReplay(false);
-    setHud({ firstShapeMs: null, completeMs: null });
-
+  const onExport = useCallback(async () => {
+    if (!svg) return;
+    setExporting(true);
     try {
-      const response = await fetch('/api/draw', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ input: prompt }),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        let message = 'Request failed.';
-        try {
-          const data = (await response.json()) as { error?: unknown };
-          if (typeof data?.error === 'string') message = data.error;
-        } catch {
-          // Keep the generic message.
-        }
-        throw new Error(message);
-      }
-
-      if (!response.body) throw new Error('No stream returned.');
-
-      // The server labels replay responses so the page can say so honestly.
-      setReplay(response.headers.get('x-doodle-replay') === '1');
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const fresh = parser.push(decoder.decode(value, { stream: true }));
-        if (fresh.length === 0) continue;
-
-        const safe = sanitizeSvg(parser.markup());
-        if (safe) {
-          setSvg(safe);
-          renderedAnything = true;
-        }
-
-        if (firstShapeMs === null) {
-          firstShapeMs = performance.now() - startedAt;
-          setHud((current) => ({
-            ...current,
-            firstShapeMs: Math.round(firstShapeMs as number),
-          }));
-        }
-      }
-
-      const completeMs = Math.round(performance.now() - startedAt);
-      setHud((current) => ({ ...current, completeMs }));
-      setStatus(renderedAnything ? 'Complete.' : 'The model returned no shapes.');
+      const { blob } = await exportSpriteSheet(svg);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'doodle-live-sheet.png';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setStatus('Sprite sheet exported (doodle-live-sheet.png).');
     } catch (error) {
-      if ((error as Error).name === 'AbortError') return;
-      setStatus(
-        `Error: ${(error as Error).message} The last good render is kept.`,
-      );
+      setStatus(`Export failed: ${(error as Error).message}`);
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-        setBusy(false);
-      }
+      setExporting(false);
     }
-  }, [input]);
+  }, [svg]);
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void generate();
+    generate();
   };
+
+  const displayedSvg = boil && boilFrames.length > 0 ? boilFrames[boilFrame] ?? svg : svg;
+  const followUpsEnabled = canFollowUp(lastCompleteSvg);
+  const retry = retryNote(meta.attempts);
 
   return (
     <main className="app">
@@ -139,19 +284,55 @@ export default function App() {
         </button>
       </form>
 
-      <p className="status" role="status">
-        {status}
-      </p>
+      <div className="status" role="status">
+        <span>{status}</span>
+        {busy ? (
+          <span className="progress">
+            <span className="elapsed">{formatElapsed(elapsedMs)}</span>
+            <span className="phase">{phaseLabel(phase)}</span>
+            {meta.model ? <span className="model-label">{meta.model}</span> : null}
+          </span>
+        ) : null}
+      </div>
+
+      {retry ? <p className="retry-note">{retry}</p> : null}
 
       <div className="stage" aria-label="Generated character">
-        {replay ? (
+        {meta.replay ? (
           <span className="replay-badge">Recorded example (replay)</span>
         ) : null}
-        {svg ? (
-          <div className="svg-host" dangerouslySetInnerHTML={{ __html: svg }} />
+        {meta.pose ? <span className="pose-label">Pose: {meta.pose}</span> : null}
+        {displayedSvg ? (
+          <div className="svg-host" dangerouslySetInnerHTML={{ __html: displayedSvg }} />
         ) : (
           <p className="placeholder">Your character appears here.</p>
         )}
+      </div>
+
+      <div className="controls">
+        <button
+          aria-pressed={boil}
+          className={boil ? 'toggle active' : 'toggle'}
+          disabled={!svg}
+          onClick={() => setBoil((value) => !value)}
+          type="button"
+        >
+          Boil
+        </button>
+        <button disabled={!svg || exporting} onClick={() => void onExport()} type="button">
+          Export sprite sheet (PNG)
+        </button>
+        {FOLLOW_UPS.map((item) => (
+          <button
+            className="follow-up"
+            disabled={!followUpsEnabled}
+            key={item.key}
+            onClick={() => followUp(item)}
+            type="button"
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
 
       <dl className="hud">
@@ -163,6 +344,18 @@ export default function App() {
           <dt>click → complete</dt>
           <dd>{hud.completeMs === null ? '—' : `${hud.completeMs} ms`}</dd>
         </div>
+        {meta.model ? (
+          <div>
+            <dt>model</dt>
+            <dd>{meta.model}</dd>
+          </div>
+        ) : null}
+        {meta.attempts ? (
+          <div>
+            <dt>attempts</dt>
+            <dd>{meta.attempts}</dd>
+          </div>
+        ) : null}
       </dl>
     </main>
   );

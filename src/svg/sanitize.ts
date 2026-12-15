@@ -55,7 +55,9 @@ const ALLOWED_ATTRS = new Set([
   'clip-path',
   'clip-rule',
   'mask',
-  'filter',
+  // Note: `filter` is intentionally NOT allowed here. The boil filters are
+  // added by src/boil/frames.ts AFTER sanitizing, so a model-supplied
+  // filter="url(#...)" attribute is stripped along with any <defs>/<filter>.
   'vector-effect',
   'paint-order',
 ]);

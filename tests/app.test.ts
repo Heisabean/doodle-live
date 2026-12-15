@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import App from '../src/App';
+import { HERO_CAT_SVG } from '../src/examples/hero-cat';
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type FetchCall = { body: Record<string, unknown>; signal: AbortSignal };
+type Responder = (call: FetchCall, index: number) => Response;
+
+let calls: FetchCall[];
+let responder: Responder;
+let container: HTMLDivElement;
+let root: Root;
+
+function completeResponse(headers: Record<string, string> = {}): Response {
+  const encoder = new TextEncoder();
+  const mid = Math.floor(HERO_CAT_SVG.length / 2);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(HERO_CAT_SVG.slice(0, mid)));
+      controller.enqueue(encoder.encode(HERO_CAT_SVG.slice(mid)));
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers });
+}
+
+function partialResponse(chunk: string, headers: Record<string, string> = {}): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers });
+}
+
+function hangingResponse(signal: AbortSignal): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(
+        encoder.encode(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><g id="head"><path d="M0 0 L5 5 Z"/></g>',
+        ),
+      );
+      signal.addEventListener('abort', () => {
+        try {
+          controller.error(new DOMException('Aborted', 'AbortError'));
+        } catch {
+          // already closed
+        }
+      });
+    },
+  });
+  return new Response(stream, { status: 200 });
+}
+
+function button(label: string): HTMLButtonElement {
+  const found = Array.from(container.querySelectorAll('button')).find(
+    (item) => item.textContent === label,
+  );
+  if (!found) throw new Error(`Button not found: ${label}`);
+  return found as HTMLButtonElement;
+}
+
+async function settle(ms = 10): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+}
+
+async function submitPrompt(): Promise<void> {
+  const form = container.querySelector('form')!;
+  await act(async () => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  await settle();
+}
+
+async function click(label: string): Promise<void> {
+  await act(async () => {
+    button(label).click();
+  });
+  await settle();
+}
+
+beforeEach(async () => {
+  calls = [];
+  responder = () => completeResponse();
+  globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    const signal = init?.signal as AbortSignal;
+    const call = { body, signal };
+    calls.push(call);
+    return responder(call, calls.length - 1);
+  }) as unknown as typeof fetch;
+
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    root.render(createElement(App));
+  });
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+  vi.restoreAllMocks();
+});
+
+describe('App follow-ups', () => {
+  it('shows pose/model/retry meta and sends previousSvg for Smirk and Grumpy', async () => {
+    responder = () =>
+      completeResponse({
+        'x-doodle-pose': 'sitting',
+        'x-doodle-model': 'accounts/fireworks/models/deepseek-v4',
+        'x-doodle-attempts': '2',
+      });
+
+    // Before any render: export and follow-ups are disabled.
+    expect(button('Export sprite sheet (PNG)').disabled).toBe(true);
+    expect(button('Smirk').disabled).toBe(true);
+    expect(button('Grumpy').disabled).toBe(true);
+
+    await submitPrompt();
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body).toEqual({ input: '우비 입은 심술쟁이 고양이' });
+    expect(container.textContent).toContain('Complete.');
+    expect(container.textContent).toContain('Pose: sitting');
+    expect(container.textContent).toContain('first route was slow - retried');
+    expect(container.textContent).toContain('accounts/fireworks/models/deepseek-v4');
+    expect(button('Export sprite sheet (PNG)').disabled).toBe(false);
+    expect(button('Smirk').disabled).toBe(false);
+    expect(button('Grumpy').disabled).toBe(false);
+
+    await click('Smirk');
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.body.input).toBe('same cat, now smirking');
+    const previous = calls[1]!.body.previousSvg;
+    expect(typeof previous).toBe('string');
+    expect(previous as string).toContain('<svg');
+    expect(previous as string).toContain('id="head"');
+    expect((previous as string).trim().endsWith('</svg>')).toBe(true);
+
+    await click('Grumpy');
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.body.input).toBe('same cat, now grumpy');
+    expect(calls[2]!.body.previousSvg).toBe(previous);
+  });
+
+  it('aborts the previous follow-up request when a new click arrives', async () => {
+    responder = () => completeResponse();
+    await submitPrompt();
+
+    responder = (call) => hangingResponse(call.signal);
+    await click('Smirk');
+    expect(calls).toHaveLength(2);
+    const firstSignal = calls[1]!.signal;
+    expect(firstSignal.aborted).toBe(false);
+
+    await click('Grumpy');
+    expect(calls).toHaveLength(3);
+    expect(firstSignal.aborted).toBe(true);
+    expect(calls[2]!.signal.aborted).toBe(false);
+    expect(calls[2]!.body.input).toBe('same cat, now grumpy');
+  });
+
+  it('keeps the last good drawing and shows a stopped-early status', async () => {
+    responder = () =>
+      partialResponse(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><g id="head"><path d="M0 0 L5 5 Z"/></g>',
+      );
+
+    await submitPrompt();
+
+    expect(container.textContent).toContain('Stopped early - kept the last good drawing');
+    expect(button('Generate').disabled).toBe(false);
+    expect(button('Smirk').disabled).toBe(true);
+    expect(button('Grumpy').disabled).toBe(true);
+    expect(container.querySelector('.svg-host svg')).not.toBeNull();
+  });
+
+  it('toggles the boil preview on and off in the stage', async () => {
+    responder = () => completeResponse();
+    await submitPrompt();
+
+    expect(container.querySelector('.svg-host')!.innerHTML).not.toContain('feTurbulence');
+
+    await click('Boil');
+    expect(button('Boil').getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('.svg-host')!.innerHTML).toContain('feTurbulence');
+
+    await click('Boil');
+    expect(button('Boil').getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('.svg-host')!.innerHTML).not.toContain('feTurbulence');
+  });
+});

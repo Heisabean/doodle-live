@@ -53,10 +53,87 @@ header h1 {
 }
 
 .status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
   min-height: 1.5em;
   margin: 12px 0;
   color: #5b564d;
   font-size: 0.95rem;
+}
+
+.progress {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress .elapsed {
+  font-weight: 700;
+  color: #2b2b2b;
+}
+
+.progress .phase {
+  padding: 1px 7px;
+  border: 1px solid #c9c2b4;
+  border-radius: 999px;
+  background: #fffdf8;
+  font-size: 0.78rem;
+}
+
+.progress .model-label {
+  font-size: 0.78rem;
+  color: #8a8378;
+}
+
+.retry-note {
+  margin: -6px 0 12px;
+  color: #8a5a00;
+  font-size: 0.85rem;
+}
+
+.pose-label {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 1;
+  padding: 3px 8px;
+  border: 1px solid #c9c2b4;
+  border-radius: 999px;
+  background: #fffdf8;
+  color: #5b564d;
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.controls button {
+  padding: 7px 12px;
+  border: 2px solid #2b2b2b;
+  border-radius: 8px;
+  background: #fffdf8;
+  color: #1f2328;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.controls button.toggle.active {
+  background: #ffd400;
+}
+
+.controls button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .stage {

@@ -114,6 +114,22 @@ describe('sanitizeSvg', () => {
   it('returns an empty string for non-SVG input', () => {
     expect(sanitizeSvg('<div>not svg</div>')).toBe('');
   });
+
+  it('strips model-supplied defs, filters and filter primitives', () => {
+    const clean = sanitizeSvg(
+      SVG(
+        '<defs><filter id="model-filter"><feTurbulence type="fractalNoise" baseFrequency="0.05" seed="1"/><feDisplacementMap in="SourceGraphic" scale="20"/></filter></defs>' +
+          '<path d="M0 0 L5 5 Z" filter="url(#model-filter)"/>',
+      ),
+    );
+
+    expect(clean.toLowerCase()).not.toContain('<defs');
+    expect(clean.toLowerCase()).not.toContain('<filter');
+    expect(clean.toLowerCase()).not.toContain('feturbulence');
+    expect(clean.toLowerCase()).not.toContain('fedisplacementmap');
+    expect(clean.toLowerCase()).not.toContain('model-filter');
+    expect(clean).toContain('<path');
+  });
 });
 
 describe('sanitizeElement', () => {
