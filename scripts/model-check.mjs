@@ -1,0 +1,482 @@
+#!/usr/bin/env node
+/**
+ * Compare how well Fireworks models follow the Doodle Live SVG contract.
+ *
+ * Usage:
+ *   FIREWORKS_API_KEY=... node scripts/model-check.mjs <model-id> [model-id ...]
+ *
+ * The key is read from the environment only. It is never printed, and request
+ * headers are never written to disk. This script makes real network calls, so
+ * run it deliberately — not as part of CI or tests.
+ *
+ * For every model it runs the 10 fixed character prompts sequentially, saves
+ * each final SVG under docs/model-check/<model-short>/<n>.svg, and writes raw
+ * measurements to docs/model-check/results.json. Only a summary table is
+ * printed.
+ */
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const API_URL = 'https://api.fireworks.ai/inference/v1/chat/completions';
+const MAX_TOKENS = 1500;
+const TEMPERATURE = 0.7;
+
+const PROMPTS = [
+  '우비 입은 심술쟁이 고양이',
+  'a grumpy cat in a yellow raincoat',
+  'a sleepy fox wearing a scarf',
+  'a tiny robot holding an umbrella',
+  'a happy frog knight with a leaf shield',
+  'a shy ghost with a lantern',
+  'an angry penguin chef',
+  'a cheerful witch girl on a broom',
+  'a round blue slime monster',
+  'an old wizard owl with glasses',
+];
+
+const GROUP_IDS = ['head', 'body', 'eyes', 'mouth', 'limbs'];
+const SHAPE_RE = /<(path|circle|ellipse|rect|polygon|polyline|line)\b/gi;
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const outputDir = join(root, 'docs', 'model-check');
+
+const apiKey = process.env.FIREWORKS_API_KEY;
+if (!apiKey) {
+  console.error(
+    'FIREWORKS_API_KEY is not set. Export it in your shell before running this script.',
+  );
+  process.exit(1);
+}
+
+const models = process.argv.slice(2).filter(Boolean);
+if (models.length === 0) {
+  console.error(
+    'Usage: node scripts/model-check.mjs <model-id> [model-id ...]',
+  );
+  process.exit(1);
+}
+
+/**
+ * Minimal port of src/svg/stream.ts, used here so this script stays plain
+ * JavaScript with no build step. It only needs to report when the first
+ * complete element arrives.
+ */
+function createElementScanner() {
+  let buffer = '';
+  let started = false;
+  let stopped = false;
+  let count = 0;
+
+  const allowed = new Set([
+    'path',
+    'circle',
+    'ellipse',
+    'rect',
+    'polygon',
+    'polyline',
+    'line',
+    'g',
+  ]);
+
+  function findTagEnd(input, start) {
+    let quote = null;
+    for (let i = start; i < input.length; i += 1) {
+      const char = input[i];
+      if (quote) {
+        if (char === quote) quote = null;
+        continue;
+      }
+      if (char === '"' || char === "'") {
+        quote = char;
+        continue;
+      }
+      if (char === '>') return i;
+    }
+    return -1;
+  }
+
+  function findStart() {
+    const svgIndex = buffer.indexOf('<svg');
+    const firstTag = /<(path|circle|ellipse|rect|polygon|polyline|line|g)\b/i.exec(
+      buffer,
+    );
+
+    if (svgIndex < 0 && !firstTag) {
+      const tail = buffer.slice(-12);
+      const lastOpen = tail.lastIndexOf('<');
+      buffer = lastOpen >= 0 ? tail.slice(lastOpen) : '';
+      return false;
+    }
+
+    if (svgIndex >= 0 && (!firstTag || svgIndex <= firstTag.index)) {
+      const end = findTagEnd(buffer, svgIndex);
+      if (end < 0) return false;
+      buffer = buffer.slice(end + 1);
+    } else if (firstTag) {
+      buffer = buffer.slice(firstTag.index);
+    }
+
+    started = true;
+    return true;
+  }
+
+  function scan() {
+    while (!stopped) {
+      if (!started && !findStart()) return;
+
+      buffer = buffer.replace(/^\s+/, '');
+      if (!buffer) return;
+
+      if (buffer.startsWith('</svg')) {
+        stopped = true;
+        buffer = '';
+        return;
+      }
+
+      if (buffer.startsWith('<!--')) {
+        const end = buffer.indexOf('-->');
+        if (end < 0) return;
+        buffer = buffer.slice(end + 3);
+        continue;
+      }
+
+      if (buffer.startsWith('</g')) {
+        const end = buffer.indexOf('>');
+        if (end < 0) return;
+        buffer = buffer.slice(end + 1);
+        count += 1;
+        continue;
+      }
+
+      if (
+        buffer.startsWith('</') ||
+        buffer.startsWith('<!') ||
+        buffer.startsWith('<?')
+      ) {
+        const end = buffer.indexOf('>');
+        if (end < 0) return;
+        buffer = buffer.slice(end + 1);
+        continue;
+      }
+
+      if (!buffer.startsWith('<')) {
+        const next = buffer.indexOf('<');
+        if (next < 0) {
+          buffer = '';
+          return;
+        }
+        buffer = buffer.slice(next);
+        continue;
+      }
+
+      const tagMatch = /^<([a-zA-Z][a-zA-Z0-9:_-]*)/.exec(buffer);
+      if (!tagMatch) {
+        if (buffer.length <= 1) return;
+        buffer = buffer.slice(1);
+        continue;
+      }
+
+      const end = findTagEnd(buffer, 0);
+      if (end < 0) return;
+
+      const tag = tagMatch[1].toLowerCase();
+      buffer = buffer.slice(end + 1);
+
+      if (tag === 'svg' || !allowed.has(tag)) continue;
+      count += 1;
+    }
+  }
+
+  return {
+    push(chunk) {
+      if (stopped) return;
+      buffer += chunk;
+      scan();
+    },
+    get count() {
+      return count;
+    },
+  };
+}
+
+function extractSvg(text) {
+  const start = text.indexOf('<svg');
+  if (start < 0) return '';
+  const end = text.indexOf('</svg>', start);
+  return end < 0 ? text.slice(start) : text.slice(start, end + 6);
+}
+
+function validateSvg(text) {
+  const reasons = [];
+  const svg = extractSvg(text);
+
+  if (!svg) {
+    return { valid: false, reasons: ['no <svg> root'] };
+  }
+
+  const openTag = svg.match(/<svg\b[^>]*>/i);
+  if (!openTag) reasons.push('missing svg open tag');
+  else if (!/viewBox\s*=\s*["']\s*0\s+0\s+512\s+512\s*["']/i.test(openTag[0])) {
+    reasons.push('wrong viewBox');
+  }
+
+  const shapes = svg.match(SHAPE_RE)?.length ?? 0;
+  if (shapes < 3) reasons.push(`only ${shapes} shape elements`);
+
+  for (const id of GROUP_IDS) {
+    if (!new RegExp(`id\\s*=\\s*["']${id}["']`, 'i').test(svg)) {
+      reasons.push(`missing #${id}`);
+    }
+  }
+
+  const openGroups = (svg.match(/<g\b/gi) ?? []).length;
+  const closeGroups = (svg.match(/<\/g\s*>/gi) ?? []).length;
+  if (openGroups !== closeGroups) reasons.push('unbalanced <g> tags');
+
+  if (!/<\/svg\s*>/i.test(svg)) reasons.push('missing </svg>');
+  if (/<\s*(script|foreignObject|image|use)\b/i.test(svg)) {
+    reasons.push('forbidden tag present');
+  }
+
+  return { valid: reasons.length === 0, reasons };
+}
+
+function shortModelName(model) {
+  const last = model.split('/').filter(Boolean).pop() ?? 'model';
+  return (
+    last
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'model'
+  );
+}
+
+function round(value) {
+  return value === null ? null : Math.round(value);
+}
+
+async function runPrompt(model, prompt, systemPrompt) {
+  const started = performance.now();
+  const scanner = createElementScanner();
+  let text = '';
+  let firstElementMs = null;
+  let tokens = null;
+
+  try {
+    const response = await fetch(API_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        stream: true,
+        max_tokens: MAX_TOKENS,
+        temperature: TEMPERATURE,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: prompt },
+        ],
+      }),
+    });
+
+    if (!response.ok) {
+      return {
+        prompt,
+        error: `HTTP ${response.status}`,
+        firstElementMs: null,
+        totalMs: round(performance.now() - started),
+        chars: 0,
+        tokens: null,
+        valid: false,
+        reasons: [`HTTP ${response.status}`],
+      };
+    }
+
+    if (!response.body) {
+      return {
+        prompt,
+        error: 'empty response body',
+        firstElementMs: null,
+        totalMs: round(performance.now() - started),
+        chars: 0,
+        tokens: null,
+        valid: false,
+        reasons: ['empty response body'],
+      };
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      sseBuffer += decoder.decode(value, { stream: true });
+
+      let newline = sseBuffer.indexOf('\n');
+      while (newline >= 0) {
+        const line = sseBuffer.slice(0, newline).replace(/\r$/, '');
+        sseBuffer = sseBuffer.slice(newline + 1);
+
+        if (line.startsWith('data:')) {
+          const data = line.slice(5).trim();
+          if (data !== '[DONE]') {
+            try {
+              const event = JSON.parse(data);
+              if (
+                event.usage &&
+                typeof event.usage.completion_tokens === 'number'
+              ) {
+                tokens = event.usage.completion_tokens;
+              }
+              const delta = event.choices?.[0]?.delta?.content;
+              if (typeof delta === 'string' && delta.length > 0) {
+                text += delta;
+                scanner.push(delta);
+                if (firstElementMs === null && scanner.count > 0) {
+                  firstElementMs = performance.now() - started;
+                }
+              }
+            } catch {
+              // Ignore malformed SSE events.
+            }
+          }
+        }
+
+        newline = sseBuffer.indexOf('\n');
+      }
+    }
+
+    const validation = validateSvg(text);
+    return {
+      prompt,
+      firstElementMs: round(firstElementMs),
+      totalMs: round(performance.now() - started),
+      chars: text.length,
+      tokens,
+      valid: validation.valid,
+      reasons: validation.reasons,
+      svg: extractSvg(text),
+    };
+  } catch (error) {
+    return {
+      prompt,
+      error: error instanceof Error ? error.message : String(error),
+      firstElementMs: round(firstElementMs),
+      totalMs: round(performance.now() - started),
+      chars: text.length,
+      tokens,
+      valid: false,
+      reasons: [error instanceof Error ? error.message : String(error)],
+      svg: extractSvg(text),
+    };
+  }
+}
+
+function printTable(results) {
+  const rows = [];
+  for (const entry of results) {
+    for (const [index, run] of entry.runs.entries()) {
+      rows.push({
+        model: entry.short,
+        n: index + 1,
+        first: run.firstElementMs ?? '—',
+        total: run.totalMs ?? '—',
+        chars: run.chars ?? 0,
+        tokens: run.tokens ?? '—',
+        valid: run.valid ? 'yes' : 'no',
+      });
+    }
+  }
+
+  const widths = {
+    model: Math.max(5, ...rows.map((row) => String(row.model).length)),
+    n: 2,
+    first: 9,
+    total: 9,
+    chars: 7,
+    tokens: 6,
+    valid: 5,
+  };
+
+  const line = (cells) =>
+    [
+      String(cells.model).padEnd(widths.model),
+      String(cells.n).padStart(widths.n),
+      String(cells.first).padStart(widths.first),
+      String(cells.total).padStart(widths.total),
+      String(cells.chars).padStart(widths.chars),
+      String(cells.tokens).padStart(widths.tokens),
+      String(cells.valid).padStart(widths.valid),
+    ].join('  ');
+
+  console.log(
+    line({
+      model: 'model',
+      n: '#',
+      first: 'first ms',
+      total: 'total ms',
+      chars: 'chars',
+      tokens: 'tokens',
+      valid: 'valid',
+    }),
+  );
+  for (const row of rows) console.log(line(row));
+}
+
+async function main() {
+  const systemPrompt = (
+    await readFile(join(root, 'prompts', 'system.md'), 'utf8')
+  ).trim();
+
+  const results = [];
+  const usedNames = new Map();
+
+  for (const model of models) {
+    const baseName = shortModelName(model);
+    const seen = usedNames.get(baseName) ?? 0;
+    usedNames.set(baseName, seen + 1);
+    const short = seen === 0 ? baseName : `${baseName}-${seen + 1}`;
+
+    const modelDir = join(outputDir, short);
+    await mkdir(modelDir, { recursive: true });
+
+    const runs = [];
+    for (const [index, prompt] of PROMPTS.entries()) {
+      const run = await runPrompt(model, prompt, systemPrompt);
+      runs.push(run);
+      await writeFile(
+        join(modelDir, `${index + 1}.svg`),
+        run.svg || '',
+        'utf8',
+      );
+    }
+
+    results.push({ model, short, runs });
+  }
+
+  const raw = results.map((entry) => ({
+    model: entry.model,
+    short: entry.short,
+    runs: entry.runs.map(({ svg: _svg, ...rest }) => rest),
+  }));
+
+  await mkdir(outputDir, { recursive: true });
+  await writeFile(
+    join(outputDir, 'results.json'),
+    `${JSON.stringify(raw, null, 2)}\n`,
+    'utf8',
+  );
+
+  printTable(results);
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+});

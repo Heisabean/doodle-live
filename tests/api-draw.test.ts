@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import handler, {
+  DEFAULT_MAX_TOKENS,
+  DEFAULT_MODEL,
+  HARD_MAX_TOKENS,
+  MAX_INPUT_CHARS,
+  RATE_LIMIT_MAX,
+  resetRateLimit,
+} from '../api/draw';
+
+const originalFetch = globalThis.fetch;
+const originalEnv = { ...process.env };
+
+function sseResponse(chunks: string[] = ['<path d="M0 0 L10 10 Z"/>']) {
+  const body =
+    chunks
+      .map((content) =>
+        `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`,
+      )
+      .join('') + 'data: [DONE]\n\n';
+
+  return new Response(body, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  });
+}
+
+function makeRequest(input: unknown, ip = '203.0.113.1') {
+  return new Request('http://localhost/api/draw', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-forwarded-for': ip,
+    },
+    body: JSON.stringify({ input }),
+  });
+}
+
+function mockFetch(chunks?: string[]) {
+  const fetchMock = vi.fn(
+    async (_url: string | URL | Request, _init?: RequestInit) =>
+      sseResponse(chunks),
+  );
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
+  return fetchMock;
+}
+
+function upstreamBody(fetchMock: ReturnType<typeof mockFetch>): {
+  max_tokens: number;
+  stream: boolean;
+  model: string;
+  messages: Array<{ role: string; content: string }>;
+} {
+  const init = fetchMock.mock.calls[0]?.[1];
+  if (!init || typeof init.body !== 'string') {
+    throw new Error('fetch was not called with a JSON body');
+  }
+  return JSON.parse(init.body);
+}
+
+beforeEach(() => {
+  resetRateLimit();
+  process.env = { ...originalEnv };
+  delete process.env.FIREWORKS_API_KEY;
+  delete process.env.FIREWORKS_MODEL;
+  delete process.env.DRAW_MAX_TOKENS;
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  globalThis.fetch = originalFetch;
+  process.env = { ...originalEnv };
+});
+
+describe('POST /api/draw', () => {
+  it('returns a generic 500 when the API key is missing', async () => {
+    const fetchMock = mockFetch();
+
+    const response = await handler(makeRequest('a grumpy cat'));
+
+    expect(response.status).toBe(500);
+    const data = (await response.json()) as { error?: string };
+    expect(data.error).toBeTruthy();
+    expect(JSON.stringify(data)).not.toMatch(/fireworks|api[_-]?key/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('streams text deltas from the upstream SSE response', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch(['<path ', 'd="M0 0 L10 10 Z"/>']);
+
+    const response = await handler(makeRequest('a grumpy cat'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/plain');
+    await expect(response.text()).resolves.toBe('<path d="M0 0 L10 10 Z"/>');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const init = fetchMock.mock.calls[0]?.[1];
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.authorization).toBe('Bearer test-key');
+    // The key must never leak into the client-facing response.
+    expect(response.headers.get('authorization')).toBeNull();
+  });
+
+  it('caps max_tokens at the hard maximum', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_MAX_TOKENS = '99999';
+    const fetchMock = mockFetch();
+
+    const response = await handler(makeRequest('a grumpy cat'));
+    await response.text();
+
+    const body = upstreamBody(fetchMock);
+    expect(body.max_tokens).toBe(HARD_MAX_TOKENS);
+    expect(body.stream).toBe(true);
+    expect(body.model).toBe(DEFAULT_MODEL);
+  });
+
+  it('uses the default max_tokens when the env value is invalid', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_MAX_TOKENS = 'not-a-number';
+    const fetchMock = mockFetch();
+
+    const response = await handler(makeRequest('a grumpy cat'));
+    await response.text();
+
+    expect(upstreamBody(fetchMock).max_tokens).toBe(DEFAULT_MAX_TOKENS);
+  });
+
+  it('uses FIREWORKS_MODEL from the environment', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.FIREWORKS_MODEL = 'accounts/fireworks/models/custom';
+    const fetchMock = mockFetch();
+
+    const response = await handler(makeRequest('a grumpy cat'));
+    await response.text();
+
+    expect(upstreamBody(fetchMock).model).toBe(
+      'accounts/fireworks/models/custom',
+    );
+  });
+
+  it('rejects input longer than the cap without calling upstream', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    const response = await handler(
+      makeRequest('x'.repeat(MAX_INPUT_CHARS + 1)),
+    );
+
+    expect(response.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an empty input', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    const response = await handler(makeRequest('   '));
+
+    expect(response.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rate limits after the per-minute allowance', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    for (let i = 0; i < RATE_LIMIT_MAX; i += 1) {
+      const response = await handler(
+        makeRequest('a grumpy cat', '198.51.100.7'),
+      );
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+
+    const blocked = await handler(makeRequest('a grumpy cat', '198.51.100.7'));
+
+    expect(blocked.status).toBe(429);
+    expect(fetchMock).toHaveBeenCalledTimes(RATE_LIMIT_MAX);
+  });
+
+  it('tracks rate limits per IP address', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    for (let i = 0; i < RATE_LIMIT_MAX; i += 1) {
+      await (
+        await handler(makeRequest('a grumpy cat', '198.51.100.1'))
+      ).text();
+    }
+
+    const otherIp = await handler(makeRequest('a grumpy cat', '198.51.100.2'));
+    expect(otherIp.status).toBe(200);
+    await otherIp.text();
+    expect(fetchMock).toHaveBeenCalledTimes(RATE_LIMIT_MAX + 1);
+  });
+
+  it('rejects non-POST requests', async () => {
+    const response = await handler(
+      new Request('http://localhost/api/draw', { method: 'GET' }),
+    );
+    expect(response.status).toBe(405);
+  });
+});
