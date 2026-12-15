@@ -1,0 +1,50 @@
+[
+ {
+  "name": "hero-1",
+  "status": 200,
+  "model": "deepseek-v4p1-flash-1017-ultrafast",
+  "replay": null,
+  "firstByteMs": 3516,
+  "firstShapeMs": 3519,
+  "totalMs": 3829,
+  "chars": 1300,
+  "shapes": 17,
+  "hasSvgEnd": false
+ },
+ {
+  "name": "hero-1-smirk",
+  "status": 200,
+  "model": "deepseek-v4p1-flash-1017-ultrafast",
+  "replay": null,
+  "firstByteMs": 2372,
+  "firstShapeMs": 2386,
+  "totalMs": 2763,
+  "chars": 1843,
+  "shapes": 27,
+  "hasSvgEnd": true
+ },
+ {
+  "name": "hero-2",
+  "status": 200,
+  "model": "deepseek-v4p1-flash-1017-ultrafast",
+  "replay": null,
+  "firstByteMs": 4234,
+  "firstShapeMs": 4246,
+  "totalMs": 4464,
+  "chars": 822,
+  "shapes": 9,
+  "hasSvgEnd": false
+ },
+ {
+  "name": "hero-2-smirk",
+  "status": 200,
+  "model": "deepseek-v4p1-flash-1017-ultrafast",
+  "replay": null,
+  "firstByteMs": null,
+  "firstShapeMs": null,
+  "totalMs": 3622,
+  "chars": 0,
+  "shapes": 0,
+  "hasSvgEnd": false
+ }
+]

@@ -150,3 +150,14 @@ Verification:
 - `npm test` — 43 passed (5 files).
 - `npm run build` — `tsc --noEmit` and `vite build` pass.
 - Live check not run in this session (no live API calls).
+
+
+## 2026-12-15 — live test with `auto`, reasoning disabled
+
+Time: Session 3 at 20:22 KST, Session 4 at 20:28 KST (Claude Code headless via the per-project Nexus settings; global harness stays off).
+Model: Nexus Auto router (`auto[1m]`). Per `nexus claude usage`, Session 3 used deepseek-v4p1-flash-1017-ultrafast (17 calls) and glm-5p3 (16 calls). Session 4 used deepseek-v4p1-flash-1017-ultrafast (8 calls) and glm-5p3 (17 calls).
+
+- Session 3: default model changed to `auto`; added `previousSvg` follow-up context; added the `x-doodle-model` served-model header; added model-check `--repeat`/`--follow-up`; added `scripts/render-png.mjs`. 40 tests passed.
+- Operator live test (approved by Heebin, 20:21 KST): `auto` calls succeeded and were served by deepseek-v4p1-flash-1017-ultrafast. Outputs were truncated because reasoning tokens used up max_tokens.
+- Session 4: `reasoning_effort: "none"` by default (override with `DRAW_REASONING_EFFORT`); model-check records finish_reason. 43 tests passed.
+- Operator rerun: 4/4 outputs complete. Click→first shape 1.4–1.9 s, click→complete 1.9–2.4 s. Details are in docs/model-check.md and docs/live-test/.

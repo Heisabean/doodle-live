@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<g id="head">
+<path d="M256 62 C158 62 118 148 128 240 C128 262 142 274 162 274 L350 274 C370 274 384 262 384 240 C394 148 354 62 256 62 Z" fill="#e0a92e" stroke="#2b2b2b" stroke-width="6"/>
+<polygon points="172,132 186,56 242,108" fill="#b8bfc9" stroke="#2b2b2b" stroke-width="6"/>
+<polygon points="340,132 326,56 270,108" fill="#b8bfc9" stroke="#2b2b2b" stroke-width="6"/>
+<ellipse cx="256" cy="195" rx="98" ry="90" fill="#b8bfc9" stroke="#2b2b2b" stroke-width="6"/>
+<path d="M232 118 L244 142" fill="none" stroke="#8f98a4" stroke-width="8" stroke-linecap="round"/>
+<path d="M280 118 L268 142" fill="none" stroke="#8f98a4" stroke-width="8" stroke-linecap="round"/>
+</g>
+<g id="body">
+<path d="M170 290 L342 290 C370 342 382 400 378 430 L134 430 C130 400 142 342 170 290 Z" fill="#e0a92e" stroke="#2b2b2b" stroke-width="6"/>
+<ellipse cx="256" cy="352" rx="52" ry="42" fill="#b8bfc9" stroke="#2b2b2b" stroke-width="6"/>
+<circle cx="256" cy="352" r="14" fill="#e0a92e" stroke="#2b2b2b" stroke-width="5"/>
+</g>
+<g id="eyes">
+<ellipse cx="216" cy="182" rx="19" ry="15" fill="#2b2b2b"/>
+<ellipse cx="296" cy="182" rx="19" ry="15" fill="#2b2b2b"/>
+<circle cx="222" cy="177" r="5" fill="#ffffff"/>
+<circle cx="302" cy="177" r="5" fill="#ffffff"/>
+</g>
+<g id="mouth">
+<path d="M224 228 C244 246 274 246 292 226" fill="none" stroke="#2b2b2b" stroke-width="7" stroke-linecap="round"/>
+<path d="M292 226 C300 217 308 221 305 231" fill="none" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round"/>
+</g>
+<g id="limbs">
+<path d="M378 400 C420 396 442 366 434 330 C430 312 416 306 408 316" fill="none" stroke="#2b2b2b" stroke-width="22" stroke-linecap="round"/>
+<path d="M378 400 C420 396 442 366 434 330 C430 312 416 306 408 316" fill="none" stroke="#e0a92e" stroke-width="14" stroke-linecap="round"/>
+<path d="M172 310 C138 320 118 354 122 392 L150 396 C148 362 164 336 192 328 Z" fill="#e0a92e" stroke="#2b2b2b" stroke-width="6"/>
+<path d="M340 310 C374 320 394 354 390 392 L362 396 C364 362 348 336 320 328 Z" fill="#e0a92e" stroke="#2b2b2b" stroke-width="6"/>
+<path d="M180 428

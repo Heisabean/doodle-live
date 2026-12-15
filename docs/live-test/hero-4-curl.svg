@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<g id="head">
+<polygon points="176,152 154,72 226,106" fill="#9aa0ad" stroke="#2b2b2b" stroke-width="6"/>
+<polygon points="336,152 358,72 286,106" fill="#9aa0ad" stroke="#2b2b2b" stroke-width="6"/>
+<polygon points="182,142 172,96 214,114" fill="#f0b8c0"/>
+<polygon points="330,142 340,96 298,114" fill="#f0b8c0"/>
+<path d="M256 100 C198 100 168 142 168 192 C168 252 204 294 256 294 C308 294 344 252 344 192 C344 142 314 100 256 100 Z" fill="#9aa0ad" stroke="#2b2b2b" stroke-width="6"/>
+</g>
+<g id="body">
+<path d="M198 276 C168 300 152 366 146 446 L366 446 C360 366 344 300 314 276 Z" fill="#f5c542" stroke="#2b2b2b" stroke-width="6"/>
+<path d="M196 274 C218 302 294 302 316 274 C300 258 212 258 196 274 Z" fill="#e0a92e" stroke="#2b2b2b" stroke-width="6"/>
+<circle cx="256" cy="322" r="9" fill="#2b2b2b"/>
+<circle cx="256" cy="372" r="9" fill="#2b2b2b"/>
+<circle cx="256" cy="422" r="9" fill="#2b2b2b"/>
+</g>
+<g id="eyes">
+<

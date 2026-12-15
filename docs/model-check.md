@@ -71,3 +71,42 @@ FIREWORKS_API_KEY=... node scripts/model-check.mjs \
 The key is read from the environment only. On a non-2xx response the script now
 prints the upstream error message (truncated to 200 characters, with `fw_…`
 values redacted) so a scoping failure is diagnosable.
+
+
+## Live test with model `auto` (Dec 15, 2026, ~20:26–20:31 KST)
+
+Approved by Heebin at 20:21 KST: local live test using the Nexus Pro key with model `auto`.
+The key was injected inline from the per-project Nexus settings file into the dev server / script environment only. It was never printed or written to the repo.
+
+Route under test: real `POST /api/draw` on the Vite dev server, port 5179. Prompts: hero "우비 입은 심술쟁이 고양이", then follow-up "same cat, now smirking" sent with the previous SVG as an assistant message (`previousSvg`).
+
+### Run A — before the fix (default reasoning on)
+
+| request | served model | status | first shape ms | complete ms | chars | complete elements | ends with </svg> |
+|---|---|---|---|---|---|---|---|
+| hero-1 | deepseek-v4p1-flash-1017-ultrafast | 200 | 3519 | 3829 | 1300 | 17 | no (cut off) |
+| hero-1 → smirk | deepseek-v4p1-flash-1017-ultrafast | 200 | 2386 | 2763 | 1843 | 27 | yes |
+| hero-2 | deepseek-v4p1-flash-1017-ultrafast | 200 | 4246 | 4464 | 822 | 9 | no (cut off) |
+| hero-2 → smirk | deepseek-v4p1-flash-1017-ultrafast | 200 | — | 3622 | 0 | 0 | no (empty) |
+| hero-2 → smirk (retry) | deepseek-v4p1-flash-1017-ultrafast | 200 | n/a | 3263 | 2160 | 28 | no (cut off) |
+| hero (curl) | deepseek-v4p1-flash-1017-ultrafast | 200 | n/a | 4111 | 1013 | — | no (cut off) |
+
+Cause: the served model thinks by default. Its `reasoning_content` tokens count against `max_tokens`, so generation ends with `finish_reason: "length"` and the SVG is cut mid-element. A direct capture showed about 4.7k chars of reasoning vs about 2.2k chars of SVG. A direct call with `reasoning_effort: "none"` gave 0 reasoning chars, `stop`, a complete `</svg>`, in about 2 s.
+
+### Run B — after the fix (`reasoning_effort: "none"` sent by default, Nexus session 4)
+
+| request | served model | status | first shape ms | complete ms | chars | complete elements | ends with </svg> |
+|---|---|---|---|---|---|---|---|
+| live-hero-1 | deepseek-v4p1-flash-1017-ultrafast | 200 | 1936 | 2426 | 1655 | 25 | yes |
+| live-hero-1 → smirk | deepseek-v4p1-flash-1017-ultrafast | 200 | 1588 | 2004 | 1741 | 25 | yes |
+| live-hero-2 | deepseek-v4p1-flash-1017-ultrafast | 200 | 1578 | 2330 | 2576 | 35 | yes |
+| live-hero-2 → smirk | deepseek-v4p1-flash-1017-ultrafast | 200 | 1442 | 1945 | 2620 | 36 | yes |
+
+### Quality (rendered PNGs in docs/live-test/)
+- Run B pair 1: a gray cat face with gray pointed ears and yellow raincoat sleeves/hood sides, on a yellow raincoat body. Readable as a cat in a raincoat, but the "grumpy" look is weak (small triangle eyes, tiny mouth). The smirk follow-up keeps the same shapes, colors and pose and changes the eyes to happy closed arcs and the mouth to a smile. It is clearly the same character, but the expression reads as happy rather than a smirk.
+- Run B pair 2: a different design. Gray round head, yellow ears, blue jacket over a yellow body. Grumpy look comes from angled brows. The smirk follow-up keeps the design and adds a one-sided smirk mouth plus half-lidded eyes. Same character within the pair.
+- Across runs the hero design varies a lot (run A gave a hooded yellow raincoat; run B pair 1 and pair 2 differ). Identity is kept well within a pair through `previousSvg`, but not across fresh generations.
+- Style is clean flat vector, but generic. It does not look hand-drawn yet (line boil not implemented).
+
+### Recommendation
+Keep `auto` for now, since it is the only model the Pro key accepts, and keep reasoning off. Next: tighten the prompt for a consistent raincoat-cat design and a real smirk, and test whether `auto` ever routes to other models.

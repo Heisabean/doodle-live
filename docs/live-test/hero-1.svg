@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<g id="head">
+<path d="M256 62 C150 62 104 140 104 226 C104 292 128 336 152 356 L360 356 C384 336 408 292 408 226 C408 140 362 62 256 62 Z" fill="#f2c14e" stroke="#2b2b2b" stroke-width="6"/>
+<polygon points="168,122 148,52 218,92" fill="#b8bdc6" stroke="#2b2b2b" stroke-width="6"/>
+<polygon points="344,122 364,52 294,92" fill="#b8bdc6" stroke="#2b2b2b" stroke-width="6"/>
+<ellipse cx="256" cy="190" rx="98" ry="88" fill="#b8bdc6" stroke="#2b2b2b" stroke-width="6"/>
+</g>
+<g id="body">
+<path d="M170 300 C170 300 152 400 152 424 C152 448 198 458 256 458 C314 458 360 448 360 424 C360 400 342 300 342 300 Z" fill="#f2c14e" stroke="#2b2b2b" stroke-width="6"/>
+<path d="M168 302 Q256 336 344 302 L344 324 Q256 358 168 324 Z" fill="#e0a92e" stroke="#2b2b2b" stroke-width="5"/>
+<circle cx="256" cy="372" r="8" fill="#2b2b2b"/>
+<circle cx="256" cy="412" r="8" fill="#2b2b2b"/>
+</g>
+<g id="eyes">
+<ellipse cx="218" cy="186" rx="21" ry="19" fill="#f7f7f7" stroke="#2b2b2b" stroke-width="5"/>
+<ellipse cx="294" cy="186" rx="21" ry="19" fill="#f7f7f7" stroke="#2b2b2b" stroke-width="5"/>
+<ellipse cx="218" cy="188" rx="6" ry="14" fill="#2b2b2b"/>
+<ellipse cx="294" cy="188" rx="6" ry="14" fill="#2b2b2b"/>
+<line x1="190" y
