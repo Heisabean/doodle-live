@@ -210,3 +210,12 @@ Verification:
 - `npm test` — 48 passed (5 files).
 - `npm run build` — `tsc --noEmit` and `vite build` pass.
 - No live API call was made in this session.
+
+
+## 2026-12-15 — prompt tuning for a consistent hand-drawn raincoat cat
+
+Time: Session 5 at 20:33 KST (Claude Code headless via the per-project Nexus settings; global harness stays off).
+Model: Nexus Auto router. Per `nexus claude usage`, it used deepseek-v4p1-flash-1017-ultrafast (23 calls) and glm-5p3 (2 calls).
+- Tuned prompts/system.md and src/prompt.ts (raincoat-cat template, hand-drawn style, expression follow-up rules) and strengthened the follow-up instruction in api/draw.ts. 48 tests passed, build passed. Commit d529211.
+- Note from the agent: it briefly created a stray file ~/hackathons/fireworks-placeholder by mistake and removed it right away.
+- Operator live run: 5 calls. All 3 heroes were hooded yellow raincoat cats. Both smirk follow-ups changed only #eyes/#mouth. One follow-up was served by glm-5p3 and took 11.8 s. Details are in docs/model-check.md and docs/live-test/tuned/.

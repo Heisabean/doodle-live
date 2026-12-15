@@ -1,0 +1,57 @@
+[
+ {
+  "name": "tuned-hero-1",
+  "status": 200,
+  "model": "deepseek-v4p1-flash-1017-ultrafast",
+  "replay": null,
+  "firstShapeMs": 1721,
+  "totalMs": 2430,
+  "chars": 4325,
+  "elements": 38,
+  "hasSvgEnd": true
+ },
+ {
+  "name": "tuned-hero-1-smirk",
+  "status": 200,
+  "model": "deepseek-v4p1-flash-1017-ultrafast",
+  "replay": null,
+  "firstShapeMs": 1025,
+  "totalMs": 1937,
+  "chars": 4325,
+  "elements": 38,
+  "hasSvgEnd": true
+ },
+ {
+  "name": "tuned-hero-2",
+  "status": 200,
+  "model": "deepseek-v4p1-flash-1017-ultrafast",
+  "replay": null,
+  "firstShapeMs": 1615,
+  "totalMs": 2388,
+  "chars": 3773,
+  "elements": 33,
+  "hasSvgEnd": true
+ },
+ {
+  "name": "tuned-hero-2-smirk",
+  "status": 200,
+  "model": "glm-5p3",
+  "replay": null,
+  "firstShapeMs": 1930,
+  "totalMs": 11803,
+  "chars": 3773,
+  "elements": 33,
+  "hasSvgEnd": true
+ },
+ {
+  "name": "tuned-hero-3",
+  "status": 200,
+  "model": "deepseek-v4p1-flash-1017-ultrafast",
+  "replay": null,
+  "firstShapeMs": 1699,
+  "totalMs": 2401,
+  "chars": 3279,
+  "elements": 31,
+  "hasSvgEnd": true
+ }
+]

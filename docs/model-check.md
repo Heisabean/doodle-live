@@ -110,3 +110,26 @@ Cause: the served model thinks by default. Its `reasoning_content` tokens count 
 
 ### Recommendation
 Keep `auto` for now, since it is the only model the Pro key accepts, and keep reasoning off. Next: tighten the prompt for a consistent raincoat-cat design and a real smirk, and test whether `auto` ever routes to other models.
+
+
+## Tuned prompts (Dec 15, 2026, ~20:35 KST)
+
+Nexus session 5 (20:33 KST) rewrote prompts/system.md and src/prompt.ts. Changes: a fixed raincoat-cat template (yellow hood framing a gray face, ears out of the hood, fixed palette, layout anchors, furrowed brows, frown), hand-drawn style rules (round caps and joins, stroke widths 5–7, wobbled curves), and a follow-up rule to copy the previous SVG and edit only #eyes and #mouth. CONTINUATION_INSTRUCTION in api/draw.ts was strengthened to match.
+
+Live run: real `POST /api/draw` on dev port 5179, 3 fresh hero generations, with smirk follow-ups for heroes 1 and 2. 5 calls.
+
+| request | served model | first shape ms | complete ms | chars | elements | complete |
+|---|---|---|---|---|---|---|
+| tuned-hero-1 | deepseek-v4p1-flash-1017-ultrafast | 1721 | 2430 | 4325 | 38 | yes |
+| tuned-hero-1 → smirk | deepseek-v4p1-flash-1017-ultrafast | 1025 | 1937 | 4325 | 38 | yes |
+| tuned-hero-2 | deepseek-v4p1-flash-1017-ultrafast | 1615 | 2388 | 3773 | 33 | yes |
+| tuned-hero-2 → smirk | **glm-5p3** | 1930 | **11803** | 3773 | 33 | yes |
+| tuned-hero-3 | deepseek-v4p1-flash-1017-ultrafast | 1699 | 2401 | 3279 | 31 | yes |
+
+Assessment:
+- Consistency is better than the previous run. All 3 heroes are now a yellow hooded raincoat around a gray cat face, with the same palette and composition. Before, the designs varied (no hood, blue jacket, ears outside).
+- Remaining variation: hero 1 has rounded ears with pink insides and a small tail. Heroes 2 and 3 have pointed gray ears and a curled tail on the right. Hero 2 has a pink nose and sleepy-looking eyes. Hero 3's face sits lower and its frown is the clearest.
+- Grumpiness: hero 1 is clearly grumpy (angled brows, frown). Hero 3 is grumpy (frown, narrowed eyes). Hero 2 reads more sleepy or sad than grumpy.
+- Smirk follow-ups: in both pairs the SVG diff shows only the #eyes and #mouth elements changed, so everything else is identical. The eyes became half-lidded with pupils shifted sideways. The mouth became a gently slanted or asymmetric curve. It reads as a mild smirk, not a bold one-sided grin.
+- Style: still mostly clean, smooth vector shapes. Round line caps are present, but there is little wobble, hatching or sketch texture. The hand-drawn goal is only partly met.
+- Risk: `auto` routed one follow-up to glm-5p3, which took 11.8 s. That breaks the "ultra-fast" story for that request.
