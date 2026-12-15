@@ -154,3 +154,31 @@ Live run: 3 fresh "우비 입은 심술쟁이 고양이" generations through the
 Result: all 3 are near-copies of the reference. Each has the same 38 elements in the same order, the same palette, and the same features: rabbit-like ears with pink insides, hood ring, gray face, half-lidded sideways eyes, sneering smirk, button raincoat, feet, tail on the right, arm nub on the left. Coordinates differ from the reference by only about 0–4 px, which is invisible at normal size. The contact sheet (reference first) looks identical across all four.
 Caveat: because the anchor is so strong, fresh generations are effectively redraws of the reference. Other prompts that mention a cat will also be pulled toward this design.
 Latency: glm-5p3-flash took 9.6 s, the second slow `auto` route after glm-5p3 (11.8 s) last time.
+
+
+## Dec 16 live run after sessions 7–8 (08:02–08:04 KST)
+
+Real `POST /api/draw` on dev port 5179, model `auto`, reasoning off, 8 calls (6 fresh cat drawings, 2 smirk follow-ups). No slow-route reroll triggered (all attempts = 1).
+
+| sample | pose directive | served model | first shape ms | complete ms | elements |
+|---|---|---|---|---|---|
+| first-1 | sitting | deepseek-v4p1-flash-1214-ultrafast | 1507 | 3729 | 43 |
+| first-2 | umbrella | deepseek-v4p1-flash-1214-ultrafast | 1229 | 3554 | 46 |
+| first-3 | sitting | deepseek-v4p1-flash-1214-ultrafast | 1756 | 3365 | 40 |
+| first-4 | three-quarter | deepseek-v4p1-flash-1214-ultrafast | 2003 | 4207 | 42 |
+| first-5 (EN prompt) | walking | deepseek-v4p1-flash-1214-ultrafast | 2035 | 4126 | 41 |
+| first-6 | looking-up | deepseek-v4p1-flash-1214-ultrafast | 3591 | 5844 | 43 |
+| smirk of first-1 | n/a | deepseek-v4p1-flash-1214-ultrafast | 1869 | 3843 | 42 |
+| smirk of first-2 | n/a | deepseek-v4p1-flash-1214-ultrafast | 1763 | 4016 | 46 |
+
+(Element counts include the g tokens. Drawings run longer than before, about 5 KB, so total time is 3.4–5.8 s instead of about 2 s.)
+
+Assessment:
+- Same character family in all 6: rabbit-like ears with pink insides, yellow hood ring, gray face, two-button coat, gray feet and tail.
+- Variation is real but modest: tail side and shape, arm and umbrella, head size and hood shape, face placement. Body silhouette and front-facing layout are still similar, and the sitting / walking / three-quarter directives are barely visible in the drawings.
+- Sketch style is clearly better than the Dec 15 output: wobbly doubled outlines, pencil-pass strokes and hatch lines on the hood.
+- Fresh draws already default to a smirk, so the smirk follow-up changes little. The smirk itself is stronger (raised corner, heavy lids, one brow higher), and the follow-ups kept everything else, including the umbrella.
+- "심술쟁이" (grumpy) does not show as furrowed brows or a frown on the first draw.
+
+Sprite sheet from a live drawing (first-3): docs/live-test/dec16/sprite-sheet-live.png. 1536x512, rendered by headless Chrome from the project's composeSpriteSheetSvg. Tile-to-tile differing pixels at 8% fuzz: 0–1 8503 (3.2%), 1–2 8770 (3.3%), 0–2 8853 (3.4%) of the 262144-pixel tile, so the boil is visible.
+Browser-canvas export self-test (hero cat, real exportSpriteSheet path): 10.7–11.1% of character pixels differ per pair (docs/boil-verification.md).
