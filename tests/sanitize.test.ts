@@ -89,6 +89,17 @@ describe('sanitizeSvg', () => {
     expect(clean).toContain('<path');
   });
 
+  it('keeps stroke-linecap and stroke-linejoin', () => {
+    const clean = sanitizeSvg(
+      SVG(
+        '<path d="M0 0 C4 6 8 2 12 10" fill="none" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>',
+      ),
+    );
+
+    expect(clean).toContain('stroke-linecap="round"');
+    expect(clean).toContain('stroke-linejoin="round"');
+  });
+
   it('returns an empty string for non-SVG input', () => {
     expect(sanitizeSvg('<div>not svg</div>')).toBe('');
   });

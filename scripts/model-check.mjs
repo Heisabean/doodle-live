@@ -65,7 +65,7 @@ const FOLLOW_UP_PROMPT = 'same cat, now smirking';
 // Mirrors CONTINUATION_INSTRUCTION in api/draw.ts; duplicated because this
 // script stays plain JavaScript with no build step.
 const CONTINUATION_INSTRUCTION =
-  'This is a follow-up to your previous drawing. Keep the exact same character identity, shapes and palette, and change only what this new request asks for (for example the expression). Return the complete updated SVG.';
+  'This is a follow-up to your previous drawing. Copy the previous SVG and keep the exact same character identity, shapes, palette, positions, element count and element order. Change ONLY the elements inside <g id="eyes"> and <g id="mouth"> to match the new request. For a smirk: make the mouth one-sided and asymmetric (one corner lifted, the other flat or slightly down), lower the upper eyelids so the eyes are half-lidded (pupils may look sideways), and relax the brows or raise one brow. Do not redraw, reorder or add anything else. Return the complete updated SVG.';
 
 const GROUP_IDS = ['head', 'body', 'eyes', 'mouth', 'limbs'];
 const SHAPE_RE = /<(path|circle|ellipse|rect|polygon|polyline|line)\b/gi;

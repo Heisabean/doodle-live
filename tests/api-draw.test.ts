@@ -89,6 +89,13 @@ afterEach(() => {
 });
 
 describe('POST /api/draw', () => {
+  it('continuation instruction limits the edit to eyes and mouth', () => {
+    expect(CONTINUATION_INSTRUCTION).toContain('id="eyes"');
+    expect(CONTINUATION_INSTRUCTION).toContain('id="mouth"');
+    expect(CONTINUATION_INSTRUCTION.toLowerCase()).toContain('smirk');
+    expect(CONTINUATION_INSTRUCTION.toLowerCase()).toContain('half-lidded');
+  });
+
   it('returns a generic 500 when the API key is missing', async () => {
     const fetchMock = mockFetch();
 

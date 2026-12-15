@@ -161,3 +161,52 @@ Model: Nexus Auto router (`auto[1m]`). Per `nexus claude usage`, Session 3 used 
 - Operator live test (approved by Heebin, 20:21 KST): `auto` calls succeeded and were served by deepseek-v4p1-flash-1017-ultrafast. Outputs were truncated because reasoning tokens used up max_tokens.
 - Session 4: `reasoning_effort: "none"` by default (override with `DRAW_REASONING_EFFORT`); model-check records finish_reason. 43 tests passed.
 - Operator rerun: 4/4 outputs complete. Click→first shape 1.4–1.9 s, click→complete 1.9–2.4 s. Details are in docs/model-check.md and docs/live-test/.
+
+## Session 5 — 2026-12-15 evening KST
+
+Time: 2026-12-15 evening KST (Claude Code headless via Nexus, session 5)
+Model: Nexus Auto router (auto[1m])
+
+Context: after Session 4 the outputs were complete but inconsistent. Two fresh
+hero generations produced different cat designs, the grumpy face was weak in
+one, and the smirk follow-up changed the eyes to happy arcs. The live renders
+are in `docs/live-test/after/`.
+
+Done:
+- `prompts/system.md` and `src/prompt.ts` (byte-identical, still checked by
+  `tests/prompt.test.ts`):
+  - Fixed the cat hero template: front view, centered, full body; head center
+    around (256, 200), head x 140-372 / y 90-320, hood x 110-400, body
+    y ~300-460. Yellow hooded raincoat with a visible hood rim behind/around
+    the head, two pointed ears out of the top of the hood, gray face inside
+    the hood, pink triangle nose, center zipper/button line, gray paws,
+    optional tail, and a clearly grumpy face (furrowed brows angled down,
+    narrowed half-closed eyes, frown).
+  - Fixed palette: raincoat #f2c14e, hood rim/shading #e0a92e, fur #9aa0aa,
+    outline #2b2b2b, nose #e58a8a. Non-cat characters keep the same style
+    rules but take the requested shape.
+  - Replaced "Use flat fills and clean strokes." with a hand-drawn style
+    section: warm pencil-like outline, stroke widths 5-7, round caps/joins,
+    hand-wobbled curves instead of perfect circles/lines, optional
+    double-stroke accents or short hatch lines; fills stay flat.
+  - Added an "Expression follow-ups" section: copy the previous SVG and edit
+    only the elements in `<g id="eyes">` and `<g id="mouth">`; a smirk is an
+    asymmetric one-sided mouth, half-lidded eyes and relaxed/raised brows.
+  - Grammar unchanged: same root, allowed tags, 40-element cap (now with a
+    "prefer 18-28" hint so output finishes within max_tokens), one element
+    per line, five groups in order, forbidden tags/href, 512x512 bounds.
+    `stroke-linecap`/`stroke-linejoin` were already on the sanitizer
+    allowlist and are now named in the prompt.
+- `api/draw.ts`: `CONTINUATION_INSTRUCTION` now tells the model to copy the
+  previous SVG, keep identity/shapes/palette/positions/element count and
+  order, change only `#eyes` and `#mouth`, and spells out the smirk edit.
+  `scripts/model-check.mjs` mirrors the same string.
+- Tests: 5 new cases — hero template phrases and palette, smirk/half-lidded
+  wording, hand-drawn/round-cap wording (and no "clean strokes"), sanitizer
+  keeps `stroke-linecap`/`stroke-linejoin`, and `CONTINUATION_INSTRUCTION`
+  scopes the edit to `#eyes`/`#mouth`.
+
+Verification:
+- `npm test` — 48 passed (5 files).
+- `npm run build` — `tsc --noEmit` and `vite build` pass.
+- No live API call was made in this session.
