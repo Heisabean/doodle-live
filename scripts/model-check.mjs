@@ -3,14 +3,21 @@
  * Compare how well Fireworks models follow the Doodle Live SVG contract.
  *
  * Usage:
- *   FIREWORKS_API_KEY=... node scripts/model-check.mjs <model-id> [model-id ...]
+ *   FIREWORKS_API_KEY=... node scripts/model-check.mjs [options] [model-id ...]
  *
- * The key is read from the environment only. It is never printed, and request
- * headers are never written to disk. This script makes real network calls, so
- * run it deliberately — not as part of CI or tests.
+ * Options:
+ *   --repeat N     run the hero prompt "우비 입은 심술쟁이 고양이" N extra
+ *                  times to gauge variance
+ *   --follow-up    after each hero run, send "same cat, now smirking" with
+ *                  the previous SVG as conversation context
+ *
+ * With no model ids the script uses "auto", the only model the Nexus Pro key
+ * accepts. The key is read from the environment only. It is never printed, and
+ * request headers are never written to disk. This script makes real network
+ * calls, so run it deliberately — not as part of CI or tests.
  *
  * For every model it runs the 10 fixed character prompts sequentially, saves
- * each final SVG under docs/model-check/<model-short>/<n>.svg, and writes raw
+ * each final SVG under docs/model-check/<model-short>/, and writes raw
  * measurements to docs/model-check/results.json. Only a summary table is
  * printed.
  */
@@ -19,6 +26,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const API_URL = 'https://api.fireworks.ai/inference/v1/chat/completions';
+const DEFAULT_MODEL = 'auto';
 const MAX_TOKENS = 1500;
 const TEMPERATURE = 0.7;
 
@@ -35,24 +43,64 @@ const PROMPTS = [
   'an old wizard owl with glasses',
 ];
 
+const HERO_PROMPT = PROMPTS[0];
+const FOLLOW_UP_PROMPT = 'same cat, now smirking';
+
+// Mirrors CONTINUATION_INSTRUCTION in api/draw.ts; duplicated because this
+// script stays plain JavaScript with no build step.
+const CONTINUATION_INSTRUCTION =
+  'This is a follow-up to your previous drawing. Keep the exact same character identity, shapes and palette, and change only what this new request asks for (for example the expression). Return the complete updated SVG.';
+
 const GROUP_IDS = ['head', 'body', 'eyes', 'mouth', 'limbs'];
 const SHAPE_RE = /<(path|circle|ellipse|rect|polygon|polyline|line)\b/gi;
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const outputDir = join(root, 'docs', 'model-check');
 
+const USAGE =
+  'Usage: node scripts/model-check.mjs [--repeat N] [--follow-up] [model-id ...]\n' +
+  '  (no model ids = the auto router)';
+
+const args = process.argv.slice(2);
+const models = [];
+let repeat = 0;
+let followUp = false;
+
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i];
+
+  if (arg === '--follow-up') {
+    followUp = true;
+    continue;
+  }
+
+  let repeatValue = null;
+  if (arg === '--repeat') {
+    repeatValue = args[i + 1];
+    i += 1;
+  } else if (arg.startsWith('--repeat=')) {
+    repeatValue = arg.slice('--repeat='.length);
+  } else if (arg.startsWith('--')) {
+    console.error(`Unknown option: ${arg}\n${USAGE}`);
+    process.exit(1);
+  } else {
+    models.push(arg);
+    continue;
+  }
+
+  if (!/^\d+$/.test(repeatValue ?? '')) {
+    console.error(`--repeat needs a non-negative integer (got "${repeatValue}")\n${USAGE}`);
+    process.exit(1);
+  }
+  repeat = Number(repeatValue);
+}
+
+if (models.length === 0) models.push(DEFAULT_MODEL);
+
 const apiKey = process.env.FIREWORKS_API_KEY;
 if (!apiKey) {
   console.error(
     'FIREWORKS_API_KEY is not set. Export it in your shell before running this script.',
-  );
-  process.exit(1);
-}
-
-const models = process.argv.slice(2).filter(Boolean);
-if (models.length === 0) {
-  console.error(
-    'Usage: node scripts/model-check.mjs <model-id> [model-id ...]',
   );
   process.exit(1);
 }
@@ -289,12 +337,43 @@ async function readErrorMessage(response) {
     .slice(0, ERROR_BODY_LIMIT);
 }
 
-async function runPrompt(model, prompt, systemPrompt) {
+/** Reduce a model name to safe characters; null when nothing remains. */
+function sanitizeModelName(value) {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/[^A-Za-z0-9._/:-]/g, '').slice(0, 120);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+/** Look for a served-model name in upstream response headers. */
+function modelFromHeaders(headers) {
+  for (const name of ['x-model', 'x-fireworks-model', 'x-fireworks-served-model']) {
+    const cleaned = sanitizeModelName(headers.get(name));
+    if (cleaned) return cleaned;
+  }
+  for (const [name, value] of headers.entries()) {
+    if (/^x-fireworks-/i.test(name) && /model/i.test(name)) {
+      const cleaned = sanitizeModelName(value);
+      if (cleaned) return cleaned;
+    }
+  }
+  return null;
+}
+
+async function runPrompt(model, prompt, systemPrompt, options = {}) {
+  const previousSvg = options.previousSvg ?? null;
+  const messages = [{ role: 'system', content: systemPrompt }];
+  if (previousSvg) messages.push({ role: 'assistant', content: previousSvg });
+  messages.push({
+    role: 'user',
+    content: previousSvg ? `${prompt}\n\n${CONTINUATION_INSTRUCTION}` : prompt,
+  });
+
   const started = performance.now();
   const scanner = createElementScanner();
   let text = '';
   let firstElementMs = null;
   let tokens = null;
+  let servedModel = null;
 
   try {
     const response = await fetch(API_URL, {
@@ -308,12 +387,11 @@ async function runPrompt(model, prompt, systemPrompt) {
         stream: true,
         max_tokens: MAX_TOKENS,
         temperature: TEMPERATURE,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: prompt },
-        ],
+        messages,
       }),
     });
+
+    servedModel = modelFromHeaders(response.headers);
 
     if (!response.ok) {
       const detail = await readErrorMessage(response);
@@ -322,6 +400,7 @@ async function runPrompt(model, prompt, systemPrompt) {
         : `HTTP ${response.status}`;
       return {
         prompt,
+        servedModel,
         error,
         firstElementMs: null,
         totalMs: round(performance.now() - started),
@@ -335,6 +414,7 @@ async function runPrompt(model, prompt, systemPrompt) {
     if (!response.body) {
       return {
         prompt,
+        servedModel,
         error: 'empty response body',
         firstElementMs: null,
         totalMs: round(performance.now() - started),
@@ -371,6 +451,8 @@ async function runPrompt(model, prompt, systemPrompt) {
               ) {
                 tokens = event.usage.completion_tokens;
               }
+              const streamedModel = sanitizeModelName(event.model);
+              if (streamedModel) servedModel = streamedModel;
               const delta = event.choices?.[0]?.delta?.content;
               if (typeof delta === 'string' && delta.length > 0) {
                 text += delta;
@@ -392,6 +474,7 @@ async function runPrompt(model, prompt, systemPrompt) {
     const validation = validateSvg(text);
     return {
       prompt,
+      servedModel,
       firstElementMs: round(firstElementMs),
       totalMs: round(performance.now() - started),
       chars: text.length,
@@ -403,6 +486,7 @@ async function runPrompt(model, prompt, systemPrompt) {
   } catch (error) {
     return {
       prompt,
+      servedModel,
       error: error instanceof Error ? error.message : String(error),
       firstElementMs: round(firstElementMs),
       totalMs: round(performance.now() - started),
@@ -422,6 +506,8 @@ function printTable(results) {
       rows.push({
         model: entry.short,
         n: index + 1,
+        served: run.servedModel ?? '—',
+        file: run.file ?? '',
         first: run.firstElementMs ?? '—',
         total: run.totalMs ?? '—',
         chars: run.chars ?? 0,
@@ -435,6 +521,7 @@ function printTable(results) {
   const widths = {
     model: Math.max(5, ...rows.map((row) => String(row.model).length)),
     n: 2,
+    served: Math.max(6, ...rows.map((row) => String(row.served).length)),
     first: 9,
     total: 9,
     chars: 7,
@@ -446,6 +533,7 @@ function printTable(results) {
     [
       String(cells.model).padEnd(widths.model),
       String(cells.n).padStart(widths.n),
+      String(cells.served).padEnd(widths.served),
       String(cells.first).padStart(widths.first),
       String(cells.total).padStart(widths.total),
       String(cells.chars).padStart(widths.chars),
@@ -457,6 +545,7 @@ function printTable(results) {
     line({
       model: 'model',
       n: '#',
+      served: 'served',
       first: 'first ms',
       total: 'total ms',
       chars: 'chars',
@@ -470,7 +559,7 @@ function printTable(results) {
   if (failures.length > 0) {
     console.log('\nFailures:');
     for (const row of failures) {
-      console.log(`${row.model} #${row.n}: ${row.error}`);
+      console.log(`${row.model} #${row.n} (${row.file}): ${row.error}`);
     }
   }
 }
@@ -493,14 +582,32 @@ async function main() {
     await mkdir(modelDir, { recursive: true });
 
     const runs = [];
+
+    const saveRun = async (run, fileBase) => {
+      runs.push({ ...run, file: `${fileBase}.svg` });
+      await writeFile(join(modelDir, `${fileBase}.svg`), run.svg || '', 'utf8');
+    };
+
+    const saveFollowUp = async (heroRun, fileBase) => {
+      if (!heroRun.svg) return;
+      const follow = await runPrompt(model, FOLLOW_UP_PROMPT, systemPrompt, {
+        previousSvg: heroRun.svg,
+      });
+      await saveRun(follow, `${fileBase}-follow-up`);
+    };
+
     for (const [index, prompt] of PROMPTS.entries()) {
       const run = await runPrompt(model, prompt, systemPrompt);
-      runs.push(run);
-      await writeFile(
-        join(modelDir, `${index + 1}.svg`),
-        run.svg || '',
-        'utf8',
-      );
+      const fileBase = String(index + 1);
+      await saveRun(run, fileBase);
+      if (followUp && index === 0) await saveFollowUp(run, fileBase);
+    }
+
+    for (let k = 1; k <= repeat; k += 1) {
+      const run = await runPrompt(model, HERO_PROMPT, systemPrompt);
+      const fileBase = `hero-repeat-${k}`;
+      await saveRun(run, fileBase);
+      if (followUp) await saveFollowUp(run, fileBase);
     }
 
     results.push({ model, short, runs });
