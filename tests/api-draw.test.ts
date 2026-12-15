@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import handler, {
+  CONTINUATION_INSTRUCTION,
   DEFAULT_MAX_TOKENS,
   DEFAULT_MODEL,
   HARD_MAX_TOKENS,
   MAX_INPUT_CHARS,
+  MAX_PREVIOUS_SVG_CHARS,
   RATE_LIMIT_MAX,
   resetRateLimit,
 } from '../api/draw';
@@ -11,11 +13,17 @@ import handler, {
 const originalFetch = globalThis.fetch;
 const originalEnv = { ...process.env };
 
-function sseResponse(chunks: string[] = ['<path d="M0 0 L10 10 Z"/>']) {
+function sseResponse(
+  chunks: string[] = ['<path d="M0 0 L10 10 Z"/>'],
+  model?: string,
+) {
   const body =
     chunks
       .map((content) =>
-        `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`,
+        `data: ${JSON.stringify({
+          ...(model ? { model } : {}),
+          choices: [{ delta: { content } }],
+        })}\n\n`,
       )
       .join('') + 'data: [DONE]\n\n';
 
@@ -25,21 +33,25 @@ function sseResponse(chunks: string[] = ['<path d="M0 0 L10 10 Z"/>']) {
   });
 }
 
-function makeRequest(input: unknown, ip = '203.0.113.1') {
+function makeRequest(
+  input: unknown,
+  ip = '203.0.113.1',
+  extraBody: Record<string, unknown> = {},
+) {
   return new Request('http://localhost/api/draw', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       'x-forwarded-for': ip,
     },
-    body: JSON.stringify({ input }),
+    body: JSON.stringify({ input, ...extraBody }),
   });
 }
 
-function mockFetch(chunks?: string[]) {
+function mockFetch(chunks?: string[], model?: string) {
   const fetchMock = vi.fn(
     async (_url: string | URL | Request, _init?: RequestInit) =>
-      sseResponse(chunks),
+      sseResponse(chunks, model),
   );
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   return fetchMock;
@@ -141,6 +153,78 @@ describe('POST /api/draw', () => {
     expect(upstreamBody(fetchMock).model).toBe(
       'accounts/fireworks/models/custom',
     );
+  });
+
+  it('defaults to the auto router model', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    const response = await handler(makeRequest('a grumpy cat'));
+    await response.text();
+
+    expect(DEFAULT_MODEL).toBe('auto');
+    expect(upstreamBody(fetchMock).model).toBe('auto');
+  });
+
+  it('forwards previousSvg as a prior assistant message', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+    const previousSvg = '<svg viewBox="0 0 512 512"><circle r="4"/></svg>';
+
+    const response = await handler(
+      makeRequest('same cat, now smirking', '203.0.113.21', { previousSvg }),
+    );
+    await response.text();
+
+    const body = upstreamBody(fetchMock);
+    expect(body.messages.map((message) => message.role)).toEqual([
+      'system',
+      'assistant',
+      'user',
+    ]);
+    expect(body.messages[1]?.content).toBe(previousSvg);
+    expect(body.messages[2]?.content).toContain('same cat, now smirking');
+    expect(body.messages[2]?.content).toContain(CONTINUATION_INSTRUCTION);
+  });
+
+  it('rejects previousSvg longer than the cap without calling upstream', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    const response = await handler(
+      makeRequest('same cat, now smirking', '203.0.113.22', {
+        previousSvg: 'x'.repeat(MAX_PREVIOUS_SVG_CHARS + 1),
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sets x-doodle-model from the stream model field', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    mockFetch(
+      ['<path ', 'd="M0 0 L10 10 Z"/>'],
+      'accounts/fireworks/models/served-model-1',
+    );
+
+    const response = await handler(makeRequest('a grumpy cat'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-doodle-model')).toBe(
+      'accounts/fireworks/models/served-model-1',
+    );
+    await expect(response.text()).resolves.toBe('<path d="M0 0 L10 10 Z"/>');
+  });
+
+  it('omits x-doodle-model when no model is exposed', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    mockFetch();
+
+    const response = await handler(makeRequest('a grumpy cat'));
+
+    expect(response.headers.get('x-doodle-model')).toBeNull();
+    await response.text();
   });
 
   it('rejects input longer than the cap without calling upstream', async () => {

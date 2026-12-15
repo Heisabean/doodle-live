@@ -12,10 +12,13 @@ import { RAINCOAT_CAT_SVG } from '../src/examples/raincoat-cat';
 
 export const FIREWORKS_CHAT_URL =
   'https://api.fireworks.ai/inference/v1/chat/completions';
-export const DEFAULT_MODEL = 'accounts/fireworks/routers/glm-5p3-fast';
+// 'auto' lets the Fireworks router pick an underlying model per request; the
+// Nexus Pro key only accepts 'auto' at the chat-completions endpoint.
+export const DEFAULT_MODEL = 'auto';
 export const DEFAULT_MAX_TOKENS = 2500;
 export const HARD_MAX_TOKENS = 4000;
 export const MAX_INPUT_CHARS = 200;
+export const MAX_PREVIOUS_SVG_CHARS = 20_000;
 export const RATE_LIMIT_MAX = 10;
 export const RATE_LIMIT_WINDOW_MS = 60_000;
 
@@ -24,9 +27,21 @@ export const REPLAY_HEADER = 'x-doodle-replay';
 export const REPLAY_DELAY_MS = 30;
 const REPLAY_MAX_DELAY_MS = 1000;
 
+/** Response header naming the underlying model that served the request. */
+export const MODEL_HEADER = 'x-doodle-model';
+/** Max time to buffer upstream while looking for the served-model name. */
+export const MODEL_HEADER_WAIT_MS = 2_000;
+
 const GENERIC_SERVER_ERROR = 'Server is not configured.';
 const GENERIC_UPSTREAM_ERROR = 'Drawing service is unavailable.';
 const RATE_LIMIT_MESSAGE = 'Too many requests. Try again in a minute.';
+
+/**
+ * Appended to the user message when previousSvg is provided, so a follow-up
+ * keeps the same character instead of drawing a new one.
+ */
+export const CONTINUATION_INSTRUCTION =
+  'This is a follow-up to your previous drawing. Keep the exact same character identity, shapes and palette, and change only what this new request asks for (for example the expression). Return the complete updated SVG.';
 
 type RateBucket = number[];
 const rateBuckets = new Map<string, RateBucket>();
@@ -162,96 +177,209 @@ function readInput(payload: unknown): string {
 }
 
 /**
- * Convert a Fireworks SSE stream into a plain-text stream of content deltas.
- * Malformed events are skipped rather than failing the whole request.
+ * Read the optional previousSvg conversation context. Only the type and the
+ * length are checked; the value is passed through to the model as text.
  */
-function extractTextStream(
-  body: ReadableStream<Uint8Array>,
-): ReadableStream<Uint8Array> {
+function readPreviousSvg(
+  payload: unknown,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (!payload || typeof payload !== 'object') return { ok: true, value: null };
+  const raw = (payload as Record<string, unknown>).previousSvg;
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'previousSvg must be a string.' };
+  }
+  if (raw.length > MAX_PREVIOUS_SVG_CHARS) {
+    return {
+      ok: false,
+      error: `previousSvg must be ${MAX_PREVIOUS_SVG_CHARS} characters or fewer.`,
+    };
+  }
+  return { ok: true, value: raw };
+}
+
+/**
+ * Reduce an upstream model name to header-safe characters. Returns null when
+ * nothing safe remains.
+ */
+export function sanitizeModelName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/[^A-Za-z0-9._/:-]/g, '').slice(0, 120);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+const UPSTREAM_MODEL_HEADER_NAMES = [
+  'x-model',
+  'x-fireworks-model',
+  'x-fireworks-served-model',
+];
+
+/** Look for a served-model name in upstream response headers. */
+function modelFromUpstreamHeaders(headers: Headers): string | null {
+  for (const name of UPSTREAM_MODEL_HEADER_NAMES) {
+    const cleaned = sanitizeModelName(headers.get(name));
+    if (cleaned) return cleaned;
+  }
+  for (const [name, value] of headers.entries()) {
+    if (/^x-fireworks-/i.test(name) && /model/i.test(name)) {
+      const cleaned = sanitizeModelName(value);
+      if (cleaned) return cleaned;
+    }
+  }
+  return null;
+}
+
+type DeltaExtractor = {
+  push: (
+    value: Uint8Array,
+  ) => { deltas: string[]; sawData: boolean; done: boolean };
+  flush: () => string;
+};
+
+/**
+ * Incremental Fireworks SSE parser: converts raw chunks into content deltas.
+ * Malformed events are skipped rather than failing the whole request, and any
+ * "model" field seen in an event is reported through onModel.
+ */
+function createDeltaExtractor(
+  onModel: (value: unknown) => void,
+): DeltaExtractor {
   const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
+  let buffer = '';
 
-  return new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const reader = body.getReader();
-      let buffer = '';
-      let closed = false;
-
-      const close = () => {
-        if (closed) return;
-        closed = true;
-        controller.close();
+  const contentOf = (line: string): string => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return '';
+    const data = trimmed.slice(5).trim();
+    if (data === '[DONE]') return '';
+    try {
+      const event = JSON.parse(data) as {
+        model?: unknown;
+        choices?: Array<{ delta?: { content?: unknown } }>;
       };
+      if (event.model !== undefined) onModel(event.model);
+      const delta = event.choices?.[0]?.delta?.content;
+      return typeof delta === 'string' ? delta : '';
+    } catch {
+      return '';
+    }
+  };
 
+  return {
+    push(value) {
+      buffer += decoder.decode(value, { stream: true });
+      const deltas: string[] = [];
+      let sawData = false;
+      let done = false;
+
+      let newline = buffer.indexOf('\n');
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline).replace(/\r$/, '');
+        buffer = buffer.slice(newline + 1);
+
+        const trimmed = line.trim();
+        if (trimmed.startsWith('data:')) {
+          sawData = true;
+          if (trimmed.slice(5).trim() === '[DONE]') done = true;
+          else deltas.push(contentOf(line));
+        }
+
+        newline = buffer.indexOf('\n');
+      }
+      return { deltas, sawData, done };
+    },
+    flush() {
+      const finalLine = buffer.trim();
+      buffer = '';
+      return finalLine.startsWith('data:') ? contentOf(finalLine) : '';
+    },
+  };
+}
+
+/**
+ * Build the client response from an upstream SSE body. Because headers must go
+ * out with the first byte, upstream is buffered only until the served-model
+ * name is known — the first SSE data event, or up to ~2 s — and the rest
+ * streams through unchanged. The model name is exposed via x-doodle-model.
+ */
+async function upstreamTextResponse(
+  body: ReadableStream<Uint8Array>,
+  headerModel: string | null,
+): Promise<Response> {
+  let servedModel = headerModel;
+  const extractor = createDeltaExtractor((value) => {
+    const cleaned = sanitizeModelName(value);
+    if (cleaned) servedModel = cleaned;
+  });
+
+  const reader = body.getReader();
+  const buffered: string[] = [];
+  let sawDataEvent = false;
+  let upstreamDone = false;
+  const deadline = Date.now() + MODEL_HEADER_WAIT_MS;
+
+  while (
+    !sawDataEvent &&
+    !upstreamDone &&
+    servedModel === null &&
+    Date.now() < deadline
+  ) {
+    const { done, value } = await reader.read();
+    if (done) {
+      upstreamDone = true;
+      break;
+    }
+    const result = extractor.push(value);
+    if (result.sawData) sawDataEvent = true;
+    if (result.done) upstreamDone = true;
+    for (const delta of result.deltas) {
+      if (delta.length > 0) buffered.push(delta);
+    }
+  }
+
+  const encoder = new TextEncoder();
+  const emit = (delta: string) => encoder.encode(delta);
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
       try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
+        for (const delta of buffered) controller.enqueue(emit(delta));
 
-          buffer += decoder.decode(value, { stream: true });
-
-          let newline = buffer.indexOf('\n');
-          while (newline >= 0) {
-            const line = buffer.slice(0, newline).replace(/\r$/, '');
-            buffer = buffer.slice(newline + 1);
-
-            const trimmed = line.trim();
-            if (trimmed.startsWith('data:')) {
-              const data = trimmed.slice(5).trim();
-              if (data === '[DONE]') {
-                close();
-                return;
-              }
-              try {
-                const event = JSON.parse(data) as {
-                  choices?: Array<{ delta?: { content?: unknown } }>;
-                };
-                const delta = event.choices?.[0]?.delta?.content;
-                if (typeof delta === 'string' && delta.length > 0) {
-                  controller.enqueue(encoder.encode(delta));
-                }
-              } catch {
-                // Ignore malformed SSE events.
-              }
+        if (!upstreamDone) {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const result = extractor.push(value);
+            for (const delta of result.deltas) {
+              if (delta.length > 0) controller.enqueue(emit(delta));
             }
-
-            newline = buffer.indexOf('\n');
+            if (result.done) break;
           }
         }
 
         // Flush a final event that did not end with a newline.
-        const finalLine = buffer.trim();
-        if (finalLine.startsWith('data:')) {
-          const data = finalLine.slice(5).trim();
-          if (data !== '[DONE]') {
-            try {
-              const event = JSON.parse(data) as {
-                choices?: Array<{ delta?: { content?: unknown } }>;
-              };
-              const delta = event.choices?.[0]?.delta?.content;
-              if (typeof delta === 'string' && delta.length > 0) {
-                controller.enqueue(encoder.encode(delta));
-              }
-            } catch {
-              // Ignore malformed SSE events.
-            }
-          }
-        }
-
-        close();
+        const finalDelta = extractor.flush();
+        if (finalDelta.length > 0) controller.enqueue(emit(finalDelta));
+        controller.close();
       } catch (error) {
-        if (!closed) {
-          closed = true;
-          controller.error(error);
-        }
+        controller.error(error);
       } finally {
         reader.releaseLock();
       }
     },
     cancel(reason) {
-      return body.cancel(reason);
+      return reader.cancel(reason);
     },
   });
+
+  const headers: Record<string, string> = {
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-accel-buffering': 'no',
+  };
+  if (servedModel) headers[MODEL_HEADER] = servedModel;
+
+  return new Response(stream, { status: 200, headers });
 }
 
 export default async function handler(request: Request): Promise<Response> {
@@ -282,6 +410,12 @@ export default async function handler(request: Request): Promise<Response> {
     });
   }
 
+  const previous = readPreviousSvg(payload);
+  if (!previous.ok) {
+    return jsonResponse(400, { error: previous.error });
+  }
+  const previousSvg = previous.value;
+
   if (replay) {
     return replayResponse(request);
   }
@@ -292,6 +426,20 @@ export default async function handler(request: Request): Promise<Response> {
 
   const model = getModel();
   const maxTokens = getMaxTokens();
+
+  const messages: Array<{ role: string; content: string }> = [
+    { role: 'system', content: SYSTEM_PROMPT },
+  ];
+  if (previousSvg !== null) {
+    messages.push({ role: 'assistant', content: previousSvg });
+  }
+  messages.push({
+    role: 'user',
+    content:
+      previousSvg !== null
+        ? `${input}\n\n${CONTINUATION_INSTRUCTION}`
+        : input,
+  });
 
   let upstream: Response;
   try {
@@ -306,10 +454,7 @@ export default async function handler(request: Request): Promise<Response> {
         stream: true,
         max_tokens: maxTokens,
         temperature: 0.7,
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: input },
-        ],
+        messages,
       }),
       signal: request.signal,
     });
@@ -321,12 +466,12 @@ export default async function handler(request: Request): Promise<Response> {
     return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
   }
 
-  return new Response(extractTextStream(upstream.body), {
-    status: 200,
-    headers: {
-      'content-type': 'text/plain; charset=utf-8',
-      'cache-control': 'no-store',
-      'x-accel-buffering': 'no',
-    },
-  });
+  try {
+    return await upstreamTextResponse(
+      upstream.body,
+      modelFromUpstreamHeaders(upstream.headers),
+    );
+  } catch {
+    return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+  }
 }
