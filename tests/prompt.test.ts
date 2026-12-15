@@ -37,7 +37,7 @@ describe('system prompt contract', () => {
     expect(SYSTEM_PROMPT.toLowerCase()).toContain('href');
   });
 
-  it('fixes the raincoat-cat hero template on the canonical reference', () => {
+  it('keeps the raincoat-cat character family identity without fixed layout', () => {
     for (const phrase of [
       'hood',
       'rabbit-like ears',
@@ -45,25 +45,32 @@ describe('system prompt contract', () => {
       'ring around the head',
       'round gray (#9aa0aa) face',
       'pink triangle nose',
-      'half-lidded eyes glancing sideways',
-      'one-sided sneering smirk',
       'center seam line',
       'two round #e0a92e buttons',
-      'gray curled tail on the right',
-      'arm nub',
-      'top ~60%',
-      'bottom ~35%',
-      'front view',
+      'gray curled tail',
+      'gray arm/paw shapes',
+      'fresh drawing',
     ]) {
       expect(SYSTEM_PROMPT.toLowerCase()).toContain(phrase.toLowerCase());
     }
     for (const color of ['#f2c14e', '#e0a92e', '#9aa0aa', '#2b2b2b', '#e58a8a']) {
       expect(SYSTEM_PROMPT).toContain(color);
     }
-    // The earlier pointed-ears / grumpy-frown default wording is gone; the
-    // smirk is now the default and a frown is only a follow-up example.
+    // The fixed near-copy layout wording is gone.
+    for (const removed of [
+      'front view',
+      'top ~60%',
+      'bottom ~35%',
+      'y ~',
+      'x 156-356',
+      'arm nub',
+    ]) {
+      expect(SYSTEM_PROMPT.toLowerCase()).not.toContain(removed);
+    }
     expect(SYSTEM_PROMPT).not.toContain('pointed cat ears');
     expect(SYSTEM_PROMPT).not.toContain('Grumpy face');
+    // The request text wins over the default expression.
+    expect(SYSTEM_PROMPT.toLowerCase()).toContain('request text wins');
   });
 
   it('keeps expression follow-ups scoped to eyes and mouth', () => {
@@ -71,21 +78,54 @@ describe('system prompt contract', () => {
     expect(SYSTEM_PROMPT).toContain('id="mouth"');
     expect(SYSTEM_PROMPT.toLowerCase()).toContain('change only #eyes and #mouth');
     expect(SYSTEM_PROMPT.toLowerCase()).toContain('grumpy frown');
+    expect(SYSTEM_PROMPT.toLowerCase()).toContain('brows live in');
   });
 
-  it('describes the smirk follow-up edit', () => {
-    expect(SYSTEM_PROMPT.toLowerCase()).toContain('smirk');
-    expect(SYSTEM_PROMPT.toLowerCase()).toContain('half-lidded');
+  it('keeps motion follow-ups scoped to body and limbs', () => {
+    expect(SYSTEM_PROMPT).toContain('id="body"');
+    expect(SYSTEM_PROMPT).toContain('id="limbs"');
+    expect(SYSTEM_PROMPT).toContain('id="head"');
+    expect(SYSTEM_PROMPT.toLowerCase()).toContain('motion follow-ups');
+    expect(SYSTEM_PROMPT.toLowerCase()).toContain('waving, walking, jumping');
+    expect(SYSTEM_PROMPT.toLowerCase()).toContain('identical');
+  });
+
+  it('describes the smirk recipe concretely', () => {
+    const lower = SYSTEM_PROMPT.toLowerCase();
+    expect(lower).toContain('smirk');
+    expect(lower).toContain('asymmetric');
+    expect(lower).toContain('half-lidded');
+    expect(lower).toContain('one brow');
+    expect(lower).toContain('cheek-crease tick');
+    expect(lower).toContain('no symmetric curves');
+    expect(lower).toContain('pulled sharply up');
     expect(SYSTEM_PROMPT).toContain('id="eyes"');
     expect(SYSTEM_PROMPT).toContain('id="mouth"');
+    // Two example mouth paths in the recipe.
+    const mouthExamples = SYSTEM_PROMPT.split('Example smirk mouth paths')[1] ?? '';
+    expect((mouthExamples.match(/<path /g) ?? []).length).toBeGreaterThanOrEqual(2);
   });
 
   it('asks for a hand-drawn sketchy style with round caps', () => {
-    expect(SYSTEM_PROMPT.toLowerCase()).toContain('hand-drawn');
+    const lower = SYSTEM_PROMPT.toLowerCase();
+    expect(lower).toContain('hand-drawn');
     expect(SYSTEM_PROMPT).toContain('stroke-linecap="round"');
     expect(SYSTEM_PROMPT).toContain('stroke-linejoin="round"');
-    expect(SYSTEM_PROMPT.toLowerCase()).not.toContain('clean strokes');
-    expect(SYSTEM_PROMPT.toLowerCase()).toContain('keep fills flat');
+    expect(lower).not.toContain('clean strokes');
+    expect(lower).toContain('keep fills flat');
+  });
+
+  it('asks for the hand-drawn sketch details (pencil pass, hatch, wobble)', () => {
+    const lower = SYSTEM_PROMPT.toLowerCase();
+    expect(lower).toContain('pencil');
+    expect(lower).toContain('hatch');
+    expect(lower).toContain('round caps');
+    expect(lower).toContain('misregistered outlines');
+    expect(lower).toContain('overshoot');
+    expect(lower).toContain('wobble');
+    expect(lower).toContain('opacity');
+    expect(lower).toContain('3 and 8');
+    expect(lower).toContain('24-34');
   });
 
   it('stays identical to prompts/system.md', () => {

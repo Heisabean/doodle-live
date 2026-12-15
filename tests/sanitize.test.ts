@@ -100,6 +100,17 @@ describe('sanitizeSvg', () => {
     expect(clean).toContain('stroke-linejoin="round"');
   });
 
+  it('keeps opacity and thin pencil-pass stroke-width for the sketch style', () => {
+    const clean = sanitizeSvg(
+      SVG(
+        '<path d="M0 0 C4 6 8 2 12 10" fill="none" stroke="#2b2b2b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>',
+      ),
+    );
+
+    expect(clean).toContain('opacity="0.5"');
+    expect(clean).toContain('stroke-width="2"');
+  });
+
   it('returns an empty string for non-SVG input', () => {
     expect(sanitizeSvg('<div>not svg</div>')).toBe('');
   });
