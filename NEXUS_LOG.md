@@ -5,7 +5,8 @@ for the Fireworks Ultra-fast Buildathon.
 
 ## 2026-12-15 — scaffold and streaming core
 
-Model: Nexus Auto router (auto[1m]) restricted to Fireworks-hosted open-weight models (nexus auto --providers fireworks)
+Time: 2026-12-15 18:32-18:34 KST (Claude Code headless via Nexus, session b48434f1)
+Model: Nexus Auto router (auto[1m]) restricted to Fireworks-hosted open-weight models (nexus auto --providers fireworks); routed to deepseek-v4p1-flash-1017-ultrafast (45 requests, per 'nexus claude usage')
 
 Goal: real input → one complete shape rendered from a streamed SVG.
 
@@ -32,7 +33,8 @@ Verification:
 
 ## 2026-12-15 — model check blocked, replay fallback
 
-Model: Nexus Auto router (auto[1m]) restricted to Fireworks-hosted open-weight models (nexus auto --providers fireworks)
+Time: 2026-12-15 18:40-18:41 KST (Claude Code headless via Nexus, session cf29dc8a)
+Model: Nexus Auto router (auto[1m]) restricted to Fireworks-hosted open-weight models (nexus auto --providers fireworks); routed to deepseek-v4p1-flash-1017-ultrafast (33 requests, per 'nexus claude usage')
 
 Goal: run the live model comparison and make the demo robust without a
 serverless key.
