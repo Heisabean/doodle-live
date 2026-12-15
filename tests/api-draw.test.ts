@@ -64,6 +64,8 @@ beforeEach(() => {
   delete process.env.FIREWORKS_API_KEY;
   delete process.env.FIREWORKS_MODEL;
   delete process.env.DRAW_MAX_TOKENS;
+  delete process.env.DRAW_REPLAY;
+  delete process.env.DRAW_REPLAY_DELAY_MS;
 });
 
 afterEach(() => {
@@ -195,6 +197,38 @@ describe('POST /api/draw', () => {
     expect(otherIp.status).toBe(200);
     await otherIp.text();
     expect(fetchMock).toHaveBeenCalledTimes(RATE_LIMIT_MAX + 1);
+  });
+
+  it('does not replay when a key is present and DRAW_REPLAY is unset', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.9'));
+
+    expect(response.headers.get('x-doodle-replay')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await response.text();
+  });
+
+  it('replays without a key when the caller sends x-doodle-replay: 1', async () => {
+    const fetchMock = mockFetch();
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+
+    const request = new Request('http://localhost/api/draw', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-doodle-replay': '1',
+        'x-forwarded-for': '203.0.113.10',
+      },
+      body: JSON.stringify({ input: 'a grumpy cat' }),
+    });
+    const response = await handler(request);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-doodle-replay')).toBe('1');
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(response.text()).resolves.toContain('id="head"');
   });
 
   it('rejects non-POST requests', async () => {

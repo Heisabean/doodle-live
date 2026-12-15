@@ -8,6 +8,7 @@
  * logged, echoed, or included in any response.
  */
 import { SYSTEM_PROMPT } from '../src/prompt';
+import { RAINCOAT_CAT_SVG } from '../src/examples/raincoat-cat';
 
 export const FIREWORKS_CHAT_URL =
   'https://api.fireworks.ai/inference/v1/chat/completions';
@@ -17,6 +18,11 @@ export const HARD_MAX_TOKENS = 4000;
 export const MAX_INPUT_CHARS = 200;
 export const RATE_LIMIT_MAX = 10;
 export const RATE_LIMIT_WINDOW_MS = 60_000;
+
+/** Replay mode: a recorded example streamed for local testing / judge fallback. */
+export const REPLAY_HEADER = 'x-doodle-replay';
+export const REPLAY_DELAY_MS = 30;
+const REPLAY_MAX_DELAY_MS = 1000;
 
 const GENERIC_SERVER_ERROR = 'Server is not configured.';
 const GENERIC_UPSTREAM_ERROR = 'Drawing service is unavailable.';
@@ -58,6 +64,70 @@ export function getMaxTokens(): number {
   const raw = Number(process.env.DRAW_MAX_TOKENS);
   if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_MAX_TOKENS;
   return Math.min(Math.floor(raw), HARD_MAX_TOKENS);
+}
+
+/**
+ * Replay is explicit: DRAW_REPLAY=1 always replays. Otherwise it is only a
+ * fallback when no API key is configured and the caller opts in with the
+ * `x-doodle-replay: 1` header. A configured key keeps live mode the default.
+ */
+export function shouldReplay(request: Request): boolean {
+  if (process.env.DRAW_REPLAY === '1') return true;
+  const hasKey = Boolean(process.env.FIREWORKS_API_KEY);
+  return !hasKey && request.headers.get(REPLAY_HEADER) === '1';
+}
+
+/** Delay between replay chunks; DRAW_REPLAY_DELAY_MS=0 makes tests instant. */
+function getReplayDelay(): number {
+  const raw = Number(process.env.DRAW_REPLAY_DELAY_MS);
+  if (!Number.isFinite(raw) || raw < 0) return REPLAY_DELAY_MS;
+  return Math.min(Math.floor(raw), REPLAY_MAX_DELAY_MS);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Stream the recorded example one line (one complete element) at a time, so
+ * the outline/head arrives first just like a live model stream.
+ */
+function replayResponse(request: Request): Response {
+  const chunks = RAINCOAT_CAT_SVG.split(/(?<=\n)/).filter(
+    (chunk) => chunk.length > 0,
+  );
+  const delay = getReplayDelay();
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        for (const [index, chunk] of chunks.entries()) {
+          if (request.signal.aborted) break;
+          controller.enqueue(encoder.encode(chunk));
+          if (delay > 0 && index < chunks.length - 1) await sleep(delay);
+        }
+        controller.close();
+      } catch {
+        // The client went away; nothing left to send.
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-accel-buffering': 'no',
+      [REPLAY_HEADER]: '1',
+    },
+  });
 }
 
 function jsonResponse(status: number, payload: Record<string, unknown>): Response {
@@ -190,7 +260,8 @@ export default async function handler(request: Request): Promise<Response> {
   }
 
   const apiKey = process.env.FIREWORKS_API_KEY;
-  if (!apiKey) {
+  const replay = shouldReplay(request);
+  if (!replay && !apiKey) {
     return jsonResponse(500, { error: GENERIC_SERVER_ERROR });
   }
 
@@ -209,6 +280,10 @@ export default async function handler(request: Request): Promise<Response> {
     return jsonResponse(400, {
       error: `Input must be ${MAX_INPUT_CHARS} characters or fewer.`,
     });
+  }
+
+  if (replay) {
+    return replayResponse(request);
   }
 
   if (!checkRateLimit(clientIp(request))) {

@@ -16,6 +16,7 @@ export default function App() {
   const [svg, setSvg] = useState('');
   const [status, setStatus] = useState('Ready.');
   const [busy, setBusy] = useState(false);
+  const [replay, setReplay] = useState(false);
   const [hud, setHud] = useState<Hud>({
     firstShapeMs: null,
     completeMs: null,
@@ -42,6 +43,7 @@ export default function App() {
 
     setBusy(true);
     setStatus('Drawing…');
+    setReplay(false);
     setHud({ firstShapeMs: null, completeMs: null });
 
     try {
@@ -64,6 +66,9 @@ export default function App() {
       }
 
       if (!response.body) throw new Error('No stream returned.');
+
+      // The server labels replay responses so the page can say so honestly.
+      setReplay(response.headers.get('x-doodle-replay') === '1');
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -139,6 +144,9 @@ export default function App() {
       </p>
 
       <div className="stage" aria-label="Generated character">
+        {replay ? (
+          <span className="replay-badge">Recorded example (replay)</span>
+        ) : null}
         {svg ? (
           <div className="svg-host" dangerouslySetInnerHTML={{ __html: svg }} />
         ) : (

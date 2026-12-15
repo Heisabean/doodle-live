@@ -27,9 +27,20 @@ Environment variables:
 
 | Name               | Default                                        | Notes                          |
 | ------------------ | ---------------------------------------------- | ------------------------------ |
-| `FIREWORKS_API_KEY`| —                                              | Server-only. Required.         |
+| `FIREWORKS_API_KEY`| —                                              | Server-only. Required for live.|
 | `FIREWORKS_MODEL`  | `accounts/fireworks/routers/glm-5p3-fast`      | Model id sent upstream.        |
 | `DRAW_MAX_TOKENS`  | `2500`                                         | Clamped to the hard max 4000.  |
+| `DRAW_REPLAY`      | —                                              | `1` always streams the recorded example. |
+| `DRAW_REPLAY_DELAY_MS` | `30`                                       | Delay between replay chunks.   |
+
+### Replay fallback
+
+For local testing without a key, or when the judges' key hits a limit, the
+server can stream a recorded example instead of calling Fireworks. Start the
+dev server with `DRAW_REPLAY=1 npm run dev`, or send the header
+`x-doodle-replay: 1` when no API key is configured. Replay responses carry
+`x-doodle-replay: 1` and the page shows a "Recorded example (replay)" badge.
+A configured key keeps live mode the default.
 
 ## How it works
 
