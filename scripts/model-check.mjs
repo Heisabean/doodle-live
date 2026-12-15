@@ -256,6 +256,39 @@ function round(value) {
   return value === null ? null : Math.round(value);
 }
 
+const REDACT_RE = /fw_[A-Za-z0-9._-]+/g;
+const ERROR_BODY_LIMIT = 200;
+
+/**
+ * Read a non-2xx response body and reduce it to a short, safe message. Any
+ * `fw_...` token is redacted, and the result is truncated to 200 characters.
+ */
+async function readErrorMessage(response) {
+  let body = '';
+  try {
+    body = await response.text();
+  } catch {
+    return '';
+  }
+
+  let message = '';
+  try {
+    const parsed = JSON.parse(body);
+    const candidate =
+      parsed?.error?.message ?? parsed?.message ?? parsed?.error ?? '';
+    message =
+      typeof candidate === 'string' ? candidate : JSON.stringify(candidate);
+  } catch {
+    message = body;
+  }
+
+  return message
+    .replace(REDACT_RE, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, ERROR_BODY_LIMIT);
+}
+
 async function runPrompt(model, prompt, systemPrompt) {
   const started = performance.now();
   const scanner = createElementScanner();
@@ -283,15 +316,19 @@ async function runPrompt(model, prompt, systemPrompt) {
     });
 
     if (!response.ok) {
+      const detail = await readErrorMessage(response);
+      const error = detail
+        ? `HTTP ${response.status}: ${detail}`
+        : `HTTP ${response.status}`;
       return {
         prompt,
-        error: `HTTP ${response.status}`,
+        error,
         firstElementMs: null,
         totalMs: round(performance.now() - started),
         chars: 0,
         tokens: null,
         valid: false,
-        reasons: [`HTTP ${response.status}`],
+        reasons: [error],
       };
     }
 
@@ -390,6 +427,7 @@ function printTable(results) {
         chars: run.chars ?? 0,
         tokens: run.tokens ?? '—',
         valid: run.valid ? 'yes' : 'no',
+        error: run.error ?? '',
       });
     }
   }
@@ -427,6 +465,14 @@ function printTable(results) {
     }),
   );
   for (const row of rows) console.log(line(row));
+
+  const failures = rows.filter((row) => row.error);
+  if (failures.length > 0) {
+    console.log('\nFailures:');
+    for (const row of failures) {
+      console.log(`${row.model} #${row.n}: ${row.error}`);
+    }
+  }
 }
 
 async function main() {
