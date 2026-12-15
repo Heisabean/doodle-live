@@ -1,16 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import handler, {
-  CAT_ANCHOR_INSTRUCTION,
-  CAT_REFERENCE_INSTRUCTION,
+  ATTEMPTS_HEADER,
+  CAT_FRESH_INSTRUCTION,
+  CAT_STYLE_SHEET_INSTRUCTION,
   CONTINUATION_INSTRUCTION,
   DEFAULT_MAX_TOKENS,
   DEFAULT_MODEL,
   HARD_MAX_TOKENS,
   MAX_INPUT_CHARS,
   MAX_PREVIOUS_SVG_CHARS,
+  POSES,
+  POSE_HEADER,
   RATE_LIMIT_MAX,
+  choosePose,
   mentionsCat,
   resetRateLimit,
+  resolvePose,
 } from '../api/draw';
 import { HERO_CAT_SVG } from '../src/examples/hero-cat';
 
@@ -61,6 +66,27 @@ function mockFetch(chunks?: string[], model?: string) {
   return fetchMock;
 }
 
+function sseEvent(content: string, model?: string): string {
+  return `data: ${JSON.stringify({
+    ...(model ? { model } : {}),
+    choices: [{ delta: { content } }],
+  })}\n\n`;
+}
+
+/** An SSE response that emits `initial` (if any) and then never closes. */
+function hangingStreamResponse(initial?: string): Response {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (initial !== undefined) controller.enqueue(encoder.encode(initial));
+    },
+  });
+  return new Response(body, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  });
+}
+
 function upstreamBody(fetchMock: ReturnType<typeof mockFetch>): {
   max_tokens: number;
   stream: boolean;
@@ -84,6 +110,10 @@ beforeEach(() => {
   delete process.env.DRAW_REPLAY;
   delete process.env.DRAW_REPLAY_DELAY_MS;
   delete process.env.DRAW_REASONING_EFFORT;
+  delete process.env.DRAW_SLOW_MODELS;
+  delete process.env.DRAW_FIRST_BYTE_TIMEOUT_MS;
+  delete process.env.DRAW_STALL_MS;
+  delete process.env.DRAW_MAX_TOTAL_MS;
 });
 
 afterEach(() => {
@@ -120,6 +150,7 @@ describe('POST /api/draw', () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toContain('text/plain');
+    expect(response.headers.get(ATTEMPTS_HEADER)).toBe('1');
     await expect(response.text()).resolves.toBe('<path d="M0 0 L10 10 Z"/>');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -233,12 +264,14 @@ describe('POST /api/draw', () => {
     expect(body.messages[2]?.content).toContain(CONTINUATION_INSTRUCTION);
   });
 
-  it('anchors a fresh cat prompt on the canonical hero reference', async () => {
+  it('sends a fresh cat prompt with the reference only as a labelled style sheet', async () => {
     process.env.FIREWORKS_API_KEY = 'test-key';
     const fetchMock = mockFetch();
 
     const response = await handler(
-      makeRequest('a grumpy cat in a raincoat', '203.0.113.30'),
+      makeRequest('a grumpy cat in a raincoat', '203.0.113.30', {
+        pose: 2,
+      }),
     );
     await response.text();
 
@@ -246,24 +279,33 @@ describe('POST /api/draw', () => {
     expect(body.messages.map((message) => message.role)).toEqual([
       'system',
       'user',
-      'assistant',
-      'user',
     ]);
-    expect(body.messages[1]?.content).toBe(CAT_REFERENCE_INSTRUCTION);
-    expect(body.messages[2]?.content).toBe(HERO_CAT_SVG);
-    expect(body.messages[3]?.content).toContain('a grumpy cat in a raincoat');
-    expect(body.messages[3]?.content).toContain(CAT_ANCHOR_INSTRUCTION);
-    // The anchor asks for the same design; the reference carries the smirk.
-    expect(CAT_ANCHOR_INSTRUCTION.toLowerCase()).toContain('sneering smirk');
-    expect(CAT_ANCHOR_INSTRUCTION.toLowerCase()).toContain('same design');
+    // No assistant turn continues the reference SVG.
+    expect(body.messages.some((message) => message.role === 'assistant')).toBe(
+      false,
+    );
+    const user = body.messages[1]?.content ?? '';
+    expect(user).toContain(CAT_STYLE_SHEET_INSTRUCTION);
+    expect(user.toLowerCase()).toContain('do not copy its pose');
+    expect(user).toContain(HERO_CAT_SVG);
+    expect(user).toContain('a grumpy cat in a raincoat');
+    expect(user).toContain(POSES[2]!.directive);
+    expect(user).toContain(CAT_FRESH_INSTRUCTION);
+    expect(CAT_FRESH_INSTRUCTION.toLowerCase()).toContain('head tilt');
+    expect(CAT_FRESH_INSTRUCTION.toLowerCase()).toContain(
+      'body proportions',
+    );
+    expect(response.headers.get(POSE_HEADER)).toBe(POSES[2]!.key);
   });
 
-  it('anchors Korean 고양이 prompts too, case-insensitively', async () => {
+  it('sends Korean 고양이 prompts through the pose director too', async () => {
     process.env.FIREWORKS_API_KEY = 'test-key';
     const fetchMock = mockFetch();
 
     const response = await handler(
-      makeRequest('우비 입은 심술쟁이 고양이', '203.0.113.31'),
+      makeRequest('우비 입은 심술쟁이 고양이', '203.0.113.31', {
+        pose: 'umbrella',
+      }),
     );
     await response.text();
 
@@ -271,20 +313,81 @@ describe('POST /api/draw', () => {
     expect(body.messages.map((message) => message.role)).toEqual([
       'system',
       'user',
-      'assistant',
-      'user',
     ]);
-    expect(body.messages[2]?.content).toBe(HERO_CAT_SVG);
+    const user = body.messages[1]?.content ?? '';
+    expect(user).toContain(HERO_CAT_SVG);
+    expect(user).toContain(CAT_STYLE_SHEET_INSTRUCTION);
+    expect(user).toContain('holding a small umbrella over the head');
+    expect(response.headers.get(POSE_HEADER)).toBe('umbrella');
     expect(mentionsCat('CAT')).toBe(true);
     expect(mentionsCat('a dog')).toBe(false);
   });
 
-  it('leaves non-cat fresh prompts unanchored', async () => {
+  it('picks a pose at random when the request does not override it', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+
+    const response = await handler(
+      makeRequest('a grumpy cat in a raincoat', '203.0.113.34'),
+    );
+    await response.text();
+
+    const expected = POSES[POSES.length - 1]!;
+    expect(response.headers.get(POSE_HEADER)).toBe(expected.key);
+    expect(upstreamBody(fetchMock).messages[1]?.content).toContain(
+      expected.directive,
+    );
+    randomSpy.mockRestore();
+  });
+
+  it('pose chooser is deterministic with a seed', () => {
+    const seeded = (seed: number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+    const first = [1, 2, 3, 4, 5].map(() => choosePose(seeded(42)).key);
+    const second = [1, 2, 3, 4, 5].map(() => choosePose(seeded(42)).key);
+    expect(first).toEqual(second);
+
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 200; seed += 1) {
+      seen.add(choosePose(seeded(seed)).key);
+    }
+    expect(seen.size).toBe(POSES.length);
+    for (const pose of POSES) {
+      expect(pose.key).toMatch(/^[a-z0-9-]+$/);
+      expect(pose.directive.length).toBeGreaterThan(10);
+    }
+    expect(resolvePose(0).ok).toBe(true);
+    expect(resolvePose(POSES[1]!.key).ok).toBe(true);
+  });
+
+  it('rejects an invalid pose override without calling upstream', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    for (const pose of [POSES.length, -1, 1.5, 'nope', { key: 'x' }]) {
+      const response = await handler(
+        makeRequest('a grumpy cat in a raincoat', '203.0.113.35', { pose }),
+      );
+      expect(response.status).toBe(400);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('leaves non-cat fresh prompts unchanged (no style sheet, no pose)', async () => {
     process.env.FIREWORKS_API_KEY = 'test-key';
     const fetchMock = mockFetch();
 
     const response = await handler(
-      makeRequest('a friendly dinosaur', '203.0.113.32'),
+      makeRequest('a friendly dinosaur', '203.0.113.32', { pose: 999 }),
     );
     await response.text();
 
@@ -296,11 +399,18 @@ describe('POST /api/draw', () => {
     expect(body.messages[1]?.content).toBe('a friendly dinosaur');
     expect(JSON.stringify(body.messages)).not.toContain(HERO_CAT_SVG);
     expect(JSON.stringify(body.messages)).not.toContain(
-      CAT_ANCHOR_INSTRUCTION,
+      CAT_STYLE_SHEET_INSTRUCTION,
     );
+    expect(JSON.stringify(body.messages)).not.toContain(
+      CAT_FRESH_INSTRUCTION,
+    );
+    for (const pose of POSES) {
+      expect(JSON.stringify(body.messages)).not.toContain(pose.directive);
+    }
+    expect(response.headers.get(POSE_HEADER)).toBeNull();
   });
 
-  it('does not anchor cat follow-ups; only eyes and mouth change', async () => {
+  it('does not anchor cat follow-ups; continuation keeps the face rules', async () => {
     process.env.FIREWORKS_API_KEY = 'test-key';
     const fetchMock = mockFetch();
     const previousSvg = '<svg viewBox="0 0 512 512"><circle r="4"/></svg>';
@@ -320,10 +430,15 @@ describe('POST /api/draw', () => {
     ]);
     expect(body.messages[1]?.content).toBe(previousSvg);
     expect(body.messages[2]?.content).toContain(CONTINUATION_INSTRUCTION);
+    expect(CONTINUATION_INSTRUCTION).toContain('id="body"');
+    expect(CONTINUATION_INSTRUCTION).toContain('id="limbs"');
+    expect(CONTINUATION_INSTRUCTION).toContain('id="head"');
+    expect(CONTINUATION_INSTRUCTION.toLowerCase()).toContain('identical');
     expect(JSON.stringify(body.messages)).not.toContain(HERO_CAT_SVG);
     expect(JSON.stringify(body.messages)).not.toContain(
-      CAT_ANCHOR_INSTRUCTION,
+      CAT_STYLE_SHEET_INSTRUCTION,
     );
+    expect(response.headers.get(POSE_HEADER)).toBeNull();
   });
 
   it('rejects previousSvg longer than the cap without calling upstream', async () => {
@@ -452,6 +567,163 @@ describe('POST /api/draw', () => {
     expect(response.headers.get('x-doodle-replay')).toBe('1');
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(response.text()).resolves.toContain('id="head"');
+  });
+
+  it('rerolls once when the first SSE event reports a slow model', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        hangingStreamResponse(sseEvent('<path ', 'glm-5p3')),
+      )
+      .mockResolvedValueOnce(
+        sseResponse(
+          ['<path ', 'd="M0 0 L10 10 Z"/>'],
+          'deepseek-v4p1-flash-1017-ultrafast',
+        ),
+      );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.40'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(ATTEMPTS_HEADER)).toBe('2');
+    expect(response.headers.get('x-doodle-model')).toBe(
+      'deepseek-v4p1-flash-1017-ultrafast',
+    );
+    await expect(response.text()).resolves.toBe('<path d="M0 0 L10 10 Z"/>');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // The retry sends the same body; the slow request was aborted.
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
+      fetchMock.mock.calls[0]?.[1]?.body,
+    );
+    const firstSignal = fetchMock.mock.calls[0]?.[1]?.signal as
+      | AbortSignal
+      | undefined;
+    expect(firstSignal?.aborted).toBe(true);
+  });
+
+  it('accepts the second attempt even when it is slow too', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        hangingStreamResponse(sseEvent('<path ', 'glm-5p3')),
+      )
+      .mockResolvedValueOnce(sseResponse(['<path '], 'glm-5p3'));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.42'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(ATTEMPTS_HEADER)).toBe('2');
+    expect(response.headers.get('x-doodle-model')).toBe('glm-5p3');
+    await expect(response.text()).resolves.toBe('<path ');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('DRAW_SLOW_MODELS overrides the slow-model substring list', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_SLOW_MODELS = 'slowco';
+    const fetchMock = mockFetch(['ok'], 'glm-5p3');
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.43'));
+
+    expect(response.headers.get(ATTEMPTS_HEADER)).toBe('1');
+    await expect(response.text()).resolves.toBe('ok');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries once when no first SSE event arrives in time', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_FIRST_BYTE_TIMEOUT_MS = '25';
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(hangingStreamResponse())
+      .mockResolvedValueOnce(sseResponse(['<path '], 'deepseek-x'));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.44'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(ATTEMPTS_HEADER)).toBe('2');
+    await expect(response.text()).resolves.toBe('<path ');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns 502 when both attempts time out before the first event', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_FIRST_BYTE_TIMEOUT_MS = '15';
+    const fetchMock = vi.fn(async () => hangingStreamResponse());
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.45'));
+
+    expect(response.status).toBe(502);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries once on an upstream 429/5xx before the first byte', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    for (const status of [429, 503]) {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('upstream down', { status }))
+        .mockResolvedValueOnce(sseResponse(['ok'], 'deepseek-x'));
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const response = await handler(
+        makeRequest('a grumpy cat', `203.0.113.${status === 429 ? 46 : 47}`),
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get(ATTEMPTS_HEADER)).toBe('2');
+      await expect(response.text()).resolves.toBe('ok');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('ends the stream cleanly when upstream stalls after starting', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_STALL_MS = '25';
+    const fetchMock = vi.fn(async () =>
+      hangingStreamResponse(sseEvent('<path ')),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.48'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(ATTEMPTS_HEADER)).toBe('1');
+    await expect(response.text()).resolves.toBe('<path ');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('charges the rate limit once per click even when retried', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = vi.fn();
+    fetchMock.mockResolvedValueOnce(
+      hangingStreamResponse(sseEvent('<path ', 'glm-5p3')),
+    );
+    fetchMock.mockImplementation(async () => sseResponse(['ok'], 'deepseek-x'));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const ip = '198.51.100.55';
+
+    const first = await handler(makeRequest('a grumpy cat', ip));
+    expect(first.status).toBe(200);
+    expect(first.headers.get(ATTEMPTS_HEADER)).toBe('2');
+    await first.text();
+
+    for (let i = 0; i < RATE_LIMIT_MAX - 1; i += 1) {
+      const response = await handler(makeRequest('a grumpy cat', ip));
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+
+    const blocked = await handler(makeRequest('a grumpy cat', ip));
+    expect(blocked.status).toBe(429);
+    // 10 accepted clicks, one of which made an extra retry request.
+    expect(fetchMock).toHaveBeenCalledTimes(RATE_LIMIT_MAX + 1);
   });
 
   it('rejects non-POST requests', async () => {

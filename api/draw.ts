@@ -36,8 +36,16 @@ const REPLAY_MAX_DELAY_MS = 1000;
 
 /** Response header naming the underlying model that served the request. */
 export const MODEL_HEADER = 'x-doodle-model';
-/** Max time to buffer upstream while looking for the served-model name. */
-export const MODEL_HEADER_WAIT_MS = 2_000;
+/** Response header naming how many upstream attempts were made (1 or 2). */
+export const ATTEMPTS_HEADER = 'x-doodle-attempts';
+/** Response header naming the pose/composition directive chosen for a cat. */
+export const POSE_HEADER = 'x-doodle-pose';
+
+/** Slow-route reroll: comma-separated substrings of served-model names. */
+export const DEFAULT_SLOW_MODELS = 'glm';
+export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 6_000;
+export const DEFAULT_STALL_MS = 5_000;
+export const DEFAULT_MAX_TOTAL_MS = 20_000;
 
 const GENERIC_SERVER_ERROR = 'Server is not configured.';
 const GENERIC_UPSTREAM_ERROR = 'Drawing service is unavailable.';
@@ -45,21 +53,117 @@ const RATE_LIMIT_MESSAGE = 'Too many requests. Try again in a minute.';
 
 /**
  * Appended to the user message when previousSvg is provided, so a follow-up
- * keeps the same character instead of drawing a new one.
+ * keeps the same character instead of drawing a new one. Expression edits
+ * touch only #eyes/#mouth; motion edits touch only #body/#limbs and keep the
+ * face groups identical.
  */
 export const CONTINUATION_INSTRUCTION =
-  'This is a follow-up to your previous drawing. Copy the previous SVG and keep the exact same character identity, shapes, palette, positions, element count and element order. Change ONLY the elements inside <g id="eyes"> and <g id="mouth"> to match the new request. For a smirk: make the mouth one-sided and asymmetric (one corner lifted, the other flat or slightly down), lower the upper eyelids so the eyes are half-lidded (pupils may look sideways), and relax the brows or raise one brow. Do not redraw, reorder or add anything else. Return the complete updated SVG.';
+  'This is a follow-up to your previous drawing. Copy the previous SVG and keep the exact same character identity, palette, element count and element order. Expression follow-ups (smirk, angry, happy, surprised, grumpy frown) change ONLY the elements inside <g id="eyes"> and <g id="mouth">; brows live in <g id="eyes">. Motion follow-ups (waving, walking, jumping, holding an umbrella) change ONLY the elements inside <g id="body"> and <g id="limbs"> and keep <g id="head">, <g id="eyes"> and <g id="mouth"> identical. For a smirk: one asymmetric mouth curve with the left end flat or slightly down and the right end pulled sharply up past the cheek with a small cheek-crease tick, half-lidded eyes with a heavy straight upper-lid line and pupils pushed to one side, and one brow arched noticeably higher than the other; no symmetric curves. Do not redraw, reorder or add anything else. Return the complete updated SVG.';
 
 /**
- * A fresh generation whose prompt mentions a cat (English "cat"
- * case-insensitively, or Korean "고양이") is anchored on the canonical hero
- * character: a user turn presenting the reference, an assistant turn with the
- * reference SVG, then the real prompt asking for the same design again.
+ * Fresh cat prompts get the hero SVG only as a labelled STYLE / CHARACTER
+ * FAMILY sheet in a user message — never as an assistant turn to continue.
  */
-export const CAT_REFERENCE_INSTRUCTION =
-  'Here is the canonical hero character reference. Reproduce this exact character design.';
-export const CAT_ANCHOR_INSTRUCTION =
-  "Draw the canonical hero character again, same design, fresh drawing; default expression is the reference's sneering smirk unless the request asks for another expression.";
+export const CAT_STYLE_SHEET_INSTRUCTION =
+  'Here is the canonical hero character as a STYLE / CHARACTER-FAMILY sheet only. Use it for the design language and palette only: do not copy its pose, proportions or coordinates.';
+
+/** Appended to a fresh cat prompt after the pose/composition directive. */
+export const CAT_FRESH_INSTRUCTION =
+  'Draw this cat as a fresh original composition with a different head tilt and different body proportions, keeping the same character-family design language and the same face design. Default expression may be grumpy or sneering, but the request text wins if it asks for another expression.';
+
+/** Pose + composition directives chosen at random for each fresh cat draw. */
+export type Pose = { readonly key: string; readonly directive: string };
+
+export const POSES: readonly Pose[] = [
+  {
+    key: 'three-quarter',
+    directive: 'standing in a three-quarter view, looking left',
+  },
+  {
+    key: 'sitting',
+    directive: 'sitting on the ground with the tail wrapped around the body',
+  },
+  {
+    key: 'walking',
+    directive: 'walking mid-step with one foot raised',
+  },
+  {
+    key: 'umbrella',
+    directive: 'holding a small umbrella over the head',
+  },
+  {
+    key: 'peeking',
+    directive: 'crouched and peeking, face large in the frame',
+  },
+  {
+    key: 'leaning',
+    directive: 'leaning sideways with one hand on the hip',
+  },
+  {
+    key: 'looking-up',
+    directive: 'looking up at the rain with the mouth slightly open',
+  },
+  {
+    key: 'hugging-knees',
+    directive: 'hugging the knees, body small and the hood large',
+  },
+];
+
+/** Pick a pose with an injectable random source (seedable in tests). */
+export function choosePose(random: () => number = Math.random): Pose {
+  const value = random();
+  const clamped = Number.isFinite(value) ? Math.min(Math.max(value, 0), 0.999999) : 0;
+  const index = Math.floor(clamped * POSES.length);
+  return POSES[index] ?? POSES[0]!;
+}
+
+/** Safe header value for a pose key: lowercase letters, digits and dashes. */
+export function sanitizePoseKey(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+  return cleaned.length > 0 ? cleaned.slice(0, 40) : null;
+}
+
+/**
+ * Resolve the optional request body `pose` field: an index 0..N-1 or a
+ * directive key overrides the random pick; anything else is a 400 error.
+ */
+export function resolvePose(
+  value: unknown,
+  random: () => number = Math.random,
+): { ok: true; pose: Pose } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    return { ok: true, pose: choosePose(random) };
+  }
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < 0 || value >= POSES.length) {
+      return {
+        ok: false,
+        error: `pose must be an index from 0 to ${POSES.length - 1} or a directive key.`,
+      };
+    }
+    return { ok: true, pose: POSES[value]! };
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const byKey = POSES.find((pose) => pose.key === trimmed);
+    if (byKey) return { ok: true, pose: byKey };
+    if (/^\d+$/.test(trimmed)) {
+      const index = Number(trimmed);
+      if (Number.isInteger(index) && index >= 0 && index < POSES.length) {
+        return { ok: true, pose: POSES[index]! };
+      }
+    }
+    return {
+      ok: false,
+      error: `pose must be an index from 0 to ${POSES.length - 1} or a directive key.`,
+    };
+  }
+  return {
+    ok: false,
+    error: `pose must be an index from 0 to ${POSES.length - 1} or a directive key.`,
+  };
+}
 
 /** True when the prompt mentions a cat in English or Korean. */
 export function mentionsCat(input: string): boolean {
@@ -67,11 +171,13 @@ export function mentionsCat(input: string): boolean {
 }
 
 /**
- * Fresh (no previousSvg) cat prompts are anchored on the canonical reference;
- * every other prompt keeps the plain two-message shape.
+ * Fresh (no previousSvg) cat prompts get a style sheet in a user message and
+ * a random pose directive; every other prompt keeps the plain two-message
+ * shape with no reference and no pose director.
  */
 export function buildFreshMessages(
   input: string,
+  pose: Pose | null = null,
 ): Array<{ role: string; content: string }> {
   if (!mentionsCat(input)) {
     return [
@@ -79,13 +185,17 @@ export function buildFreshMessages(
       { role: 'user', content: input },
     ];
   }
+  const chosen = pose ?? choosePose();
   return [
     { role: 'system', content: SYSTEM_PROMPT },
-    { role: 'user', content: CAT_REFERENCE_INSTRUCTION },
-    { role: 'assistant', content: HERO_CAT_SVG },
     {
       role: 'user',
-      content: `${input}\n\n${CAT_ANCHOR_INSTRUCTION}`,
+      content: [
+        `${CAT_STYLE_SHEET_INSTRUCTION}\n\n${HERO_CAT_SVG}`,
+        input,
+        `Pose and composition: ${chosen.directive}.`,
+        CAT_FRESH_INSTRUCTION,
+      ].join('\n\n'),
     },
   ];
 }
@@ -138,6 +248,43 @@ export function getReasoningEffort(): string | null {
   if (!configured) return DEFAULT_REASONING_EFFORT;
   if (configured.toLowerCase() === 'default') return null;
   return configured;
+}
+
+/** Substrings of served-model names that trigger a reroll (default "glm"). */
+export function getSlowModels(): string[] {
+  const configured = process.env.DRAW_SLOW_MODELS;
+  const source = configured === undefined ? DEFAULT_SLOW_MODELS : configured;
+  return source
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length > 0);
+}
+
+/** True when a served-model name matches one of the configured slow substrings. */
+export function isSlowModel(model: string, slowModels = getSlowModels()): boolean {
+  const lower = model.toLowerCase();
+  return slowModels.some((part) => lower.includes(part));
+}
+
+function readPositiveMs(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  if (!Number.isFinite(raw) || raw <= 0) return fallback;
+  return Math.floor(raw);
+}
+
+export function getFirstByteTimeout(): number {
+  return readPositiveMs(
+    'DRAW_FIRST_BYTE_TIMEOUT_MS',
+    DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+  );
+}
+
+export function getStallMs(): number {
+  return readPositiveMs('DRAW_STALL_MS', DEFAULT_STALL_MS);
+}
+
+export function getMaxTotalMs(): number {
+  return readPositiveMs('DRAW_MAX_TOTAL_MS', DEFAULT_MAX_TOTAL_MS);
 }
 
 /**
@@ -355,90 +502,41 @@ function createDeltaExtractor(
   };
 }
 
-/**
- * Build the client response from an upstream SSE body. Because headers must go
- * out with the first byte, upstream is buffered only until the served-model
- * name is known — the first SSE data event, or up to ~2 s — and the rest
- * streams through unchanged. The model name is exposed via x-doodle-model.
- */
-async function upstreamTextResponse(
-  body: ReadableStream<Uint8Array>,
-  headerModel: string | null,
-): Promise<Response> {
-  let servedModel = headerModel;
-  const extractor = createDeltaExtractor((value) => {
-    const cleaned = sanitizeModelName(value);
-    if (cleaned) servedModel = cleaned;
+type ReadResult =
+  | { kind: 'value'; value: Uint8Array }
+  | { kind: 'done' }
+  | { kind: 'timeout' }
+  | { kind: 'error' };
+
+/** Read one chunk from a stream, giving up after `ms` milliseconds. */
+function readWithTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  ms: number,
+): Promise<ReadResult> {
+  if (ms <= 0) return Promise.resolve({ kind: 'timeout' });
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ kind: 'timeout' });
+    }, ms);
+    reader.read().then(
+      (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (result.done) resolve({ kind: 'done' });
+        else resolve({ kind: 'value', value: result.value });
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ kind: 'error' });
+      },
+    );
   });
-
-  const reader = body.getReader();
-  const buffered: string[] = [];
-  let sawDataEvent = false;
-  let upstreamDone = false;
-  const deadline = Date.now() + MODEL_HEADER_WAIT_MS;
-
-  while (
-    !sawDataEvent &&
-    !upstreamDone &&
-    servedModel === null &&
-    Date.now() < deadline
-  ) {
-    const { done, value } = await reader.read();
-    if (done) {
-      upstreamDone = true;
-      break;
-    }
-    const result = extractor.push(value);
-    if (result.sawData) sawDataEvent = true;
-    if (result.done) upstreamDone = true;
-    for (const delta of result.deltas) {
-      if (delta.length > 0) buffered.push(delta);
-    }
-  }
-
-  const encoder = new TextEncoder();
-  const emit = (delta: string) => encoder.encode(delta);
-
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      try {
-        for (const delta of buffered) controller.enqueue(emit(delta));
-
-        if (!upstreamDone) {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            const result = extractor.push(value);
-            for (const delta of result.deltas) {
-              if (delta.length > 0) controller.enqueue(emit(delta));
-            }
-            if (result.done) break;
-          }
-        }
-
-        // Flush a final event that did not end with a newline.
-        const finalDelta = extractor.flush();
-        if (finalDelta.length > 0) controller.enqueue(emit(finalDelta));
-        controller.close();
-      } catch (error) {
-        controller.error(error);
-      } finally {
-        reader.releaseLock();
-      }
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
-
-  const headers: Record<string, string> = {
-    'content-type': 'text/plain; charset=utf-8',
-    'cache-control': 'no-store',
-    'x-accel-buffering': 'no',
-  };
-  if (servedModel) headers[MODEL_HEADER] = servedModel;
-
-  return new Response(stream, { status: 200, headers });
 }
 
 export default async function handler(request: Request): Promise<Response> {
@@ -475,6 +573,18 @@ export default async function handler(request: Request): Promise<Response> {
   }
   const previousSvg = previous.value;
 
+  // Pose director applies to fresh cat prompts only; other prompts ignore it.
+  let pose: Pose | null = null;
+  if (previousSvg === null && mentionsCat(input)) {
+    const rawPose =
+      payload && typeof payload === 'object'
+        ? (payload as Record<string, unknown>).pose
+        : undefined;
+    const resolved = resolvePose(rawPose);
+    if (!resolved.ok) return jsonResponse(400, { error: resolved.error });
+    pose = resolved.pose;
+  }
+
   if (replay) {
     return replayResponse(request);
   }
@@ -497,42 +607,238 @@ export default async function handler(request: Request): Promise<Response> {
             content: `${input}\n\n${CONTINUATION_INSTRUCTION}`,
           },
         ]
-      : buildFreshMessages(input);
+      : buildFreshMessages(input, pose);
 
-  let upstream: Response;
-  try {
-    upstream = await fetch(FIREWORKS_CHAT_URL, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        stream: true,
-        max_tokens: maxTokens,
-        temperature: 0.7,
-        ...(reasoningEffort !== null
-          ? { reasoning_effort: reasoningEffort }
-          : {}),
-        messages,
-      }),
-      signal: request.signal,
+  const upstreamBodyText = JSON.stringify({
+    model,
+    stream: true,
+    max_tokens: maxTokens,
+    temperature: 0.7,
+    ...(reasoningEffort !== null ? { reasoning_effort: reasoningEffort } : {}),
+    messages,
+  });
+
+  const slowModels = getSlowModels();
+  const firstByteTimeout = getFirstByteTimeout();
+  const stallMs = getStallMs();
+  const deadline = Date.now() + getMaxTotalMs();
+  const encoder = new TextEncoder();
+  let attempts = 0;
+
+  while (attempts < 2) {
+    attempts += 1;
+    const attemptController = new AbortController();
+    const onRequestAbort = () => attemptController.abort();
+    if (request.signal.aborted) attemptController.abort();
+    else request.signal.addEventListener('abort', onRequestAbort, { once: true });
+
+    let upstream: Response;
+    try {
+      upstream = await fetch(FIREWORKS_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${apiKey}`,
+        },
+        body: upstreamBodyText,
+        signal: attemptController.signal,
+      });
+    } catch {
+      request.signal.removeEventListener('abort', onRequestAbort);
+      if (request.signal.aborted) {
+        return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+      }
+      if (attempts === 1 && Date.now() < deadline) continue;
+      return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+    }
+
+    if (!upstream.ok || !upstream.body) {
+      request.signal.removeEventListener('abort', onRequestAbort);
+      const retryable = upstream.status === 429 || upstream.status >= 500;
+      if (attempts === 1 && retryable && Date.now() < deadline) continue;
+      return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+    }
+
+    let servedModel = modelFromUpstreamHeaders(upstream.headers);
+    if (attempts === 1 && servedModel && isSlowModel(servedModel, slowModels)) {
+      // Slow route announced in the response headers: abort and reroll once.
+      attemptController.abort();
+      try {
+        await upstream.body.cancel();
+      } catch {
+        // Already cancelled.
+      }
+      request.signal.removeEventListener('abort', onRequestAbort);
+      if (Date.now() < deadline) continue;
+      return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+    }
+
+    const extractor = createDeltaExtractor((value) => {
+      const cleaned = sanitizeModelName(value);
+      if (cleaned) servedModel = cleaned;
     });
-  } catch {
-    return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+
+    const reader = upstream.body.getReader();
+    const buffered: string[] = [];
+    let sawDataEvent = false;
+    let upstreamDone = false;
+    let reroll = false;
+    let timedOut = false;
+    let readFailed = false;
+    const firstByteDeadline = Date.now() + firstByteTimeout;
+
+    while (!sawDataEvent && !upstreamDone) {
+      const remaining = Math.min(firstByteDeadline, deadline) - Date.now();
+      if (remaining <= 0) {
+        timedOut = true;
+        break;
+      }
+      const result = await readWithTimeout(reader, remaining);
+      if (result.kind === 'timeout') {
+        timedOut = true;
+        break;
+      }
+      if (result.kind === 'error') {
+        readFailed = true;
+        break;
+      }
+      if (result.kind === 'done') {
+        upstreamDone = true;
+        break;
+      }
+      const parsed = extractor.push(result.value);
+      if (parsed.sawData) sawDataEvent = true;
+      if (parsed.done) upstreamDone = true;
+      for (const delta of parsed.deltas) {
+        if (delta.length > 0) buffered.push(delta);
+      }
+      if (servedModel && attempts === 1 && isSlowModel(servedModel, slowModels)) {
+        reroll = true;
+        break;
+      }
+    }
+
+    if (reroll || timedOut || readFailed) {
+      attemptController.abort();
+      try {
+        await reader.cancel();
+      } catch {
+        // Already cancelled.
+      }
+      request.signal.removeEventListener('abort', onRequestAbort);
+      if (request.signal.aborted) {
+        return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+      }
+      if (attempts === 1 && Date.now() < deadline) continue;
+      return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+    }
+
+    const attemptsUsed = attempts;
+    const finalServedModel = servedModel;
+    const emit = (delta: string) => encoder.encode(delta);
+
+    const stream = new ReadableStream<Uint8Array>({
+      async start(streamController) {
+        let closed = false;
+        const closeCleanly = () => {
+          if (closed) return;
+          closed = true;
+          try {
+            streamController.close();
+          } catch {
+            // Already closed or cancelled.
+          }
+        };
+        const cancelUpstream = () => {
+          attemptController.abort();
+          reader.cancel().catch(() => {});
+        };
+        const onAbort = () => {
+          cancelUpstream();
+          closeCleanly();
+        };
+        if (request.signal.aborted) {
+          onAbort();
+          request.signal.removeEventListener('abort', onRequestAbort);
+          try {
+            reader.releaseLock();
+          } catch {
+            // Lock already released.
+          }
+          return;
+        }
+        request.signal.addEventListener('abort', onAbort, { once: true });
+
+        try {
+          for (const delta of buffered) streamController.enqueue(emit(delta));
+
+          if (!upstreamDone) {
+            while (true) {
+              const remaining = deadline - Date.now();
+              if (remaining <= 0) {
+                cancelUpstream();
+                break;
+              }
+              const result = await readWithTimeout(
+                reader,
+                Math.min(stallMs, remaining),
+              );
+              if (result.kind !== 'value') {
+                // Stall, total cap, read error or upstream end: end cleanly
+                // so the client keeps the last good render.
+                if (result.kind === 'timeout') cancelUpstream();
+                break;
+              }
+              const parsed = extractor.push(result.value);
+              for (const delta of parsed.deltas) {
+                if (delta.length > 0) streamController.enqueue(emit(delta));
+              }
+              if (parsed.done) {
+                upstreamDone = true;
+                break;
+              }
+            }
+          }
+
+          if (!closed) {
+            const finalDelta = extractor.flush();
+            if (finalDelta.length > 0) streamController.enqueue(emit(finalDelta));
+          }
+          closeCleanly();
+        } catch {
+          cancelUpstream();
+          closeCleanly();
+        } finally {
+          request.signal.removeEventListener('abort', onAbort);
+          request.signal.removeEventListener('abort', onRequestAbort);
+          try {
+            reader.releaseLock();
+          } catch {
+            // Lock already released.
+          }
+        }
+      },
+      cancel(reason) {
+        attemptController.abort();
+        request.signal.removeEventListener('abort', onRequestAbort);
+        return reader.cancel(reason).catch(() => {});
+      },
+    });
+
+    const headers: Record<string, string> = {
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-accel-buffering': 'no',
+      [ATTEMPTS_HEADER]: String(attemptsUsed),
+    };
+    if (finalServedModel) headers[MODEL_HEADER] = finalServedModel;
+    if (pose) {
+      const poseKey = sanitizePoseKey(pose.key);
+      if (poseKey) headers[POSE_HEADER] = poseKey;
+    }
+
+    return new Response(stream, { status: 200, headers });
   }
 
-  if (!upstream.ok || !upstream.body) {
-    return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
-  }
-
-  try {
-    return await upstreamTextResponse(
-      upstream.body,
-      modelFromUpstreamHeaders(upstream.headers),
-    );
-  } catch {
-    return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
-  }
+  return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
 }

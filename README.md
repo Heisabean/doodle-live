@@ -28,10 +28,30 @@ Environment variables:
 | Name               | Default                                        | Notes                          |
 | ------------------ | ---------------------------------------------- | ------------------------------ |
 | `FIREWORKS_API_KEY`| —                                              | Server-only. Required for live.|
-| `FIREWORKS_MODEL`  | `accounts/fireworks/routers/glm-5p3-fast`      | Model id sent upstream.        |
+| `FIREWORKS_MODEL`  | `auto`                                         | Model id sent upstream.        |
 | `DRAW_MAX_TOKENS`  | `2500`                                         | Clamped to the hard max 4000.  |
+| `DRAW_REASONING_EFFORT` | `none`                                     | `default` omits the parameter. |
+| `DRAW_SLOW_MODELS` | `glm`                                          | Comma-separated substrings of served-model names that trigger a one-time reroll. |
+| `DRAW_FIRST_BYTE_TIMEOUT_MS` | `6000`                                 | No first SSE event in time → abort and retry once. |
+| `DRAW_STALL_MS`    | `5000`                                         | Silence after the stream started ends it cleanly. |
+| `DRAW_MAX_TOTAL_MS` | `20000`                                        | Hard cap; ends the stream cleanly. |
 | `DRAW_REPLAY`      | —                                              | `1` always streams the recorded example. |
 | `DRAW_REPLAY_DELAY_MS` | `30`                                       | Delay between replay chunks.   |
+
+### Pose director and response headers
+
+Fresh cat prompts (English "cat" or Korean "고양이", no `previousSvg`) get a
+random pose/composition directive from a fixed list of 8, and the hero SVG is
+sent only as a labelled STYLE/CHARACTER-FAMILY sheet in a user message (never
+as an assistant turn). The optional request body field `pose` (an index
+`0..7` or a directive key) overrides the random pick; an invalid value is a
+`400`. Non-cat prompts and follow-ups do not use the pose director.
+
+- `x-doodle-pose`: the chosen pose key (cat fresh draws only).
+- `x-doodle-model`: the model that served the final response.
+- `x-doodle-attempts`: `1` or `2` (a slow-route reroll, first-byte timeout or
+  upstream 429/5xx before the first byte retries once; rate limit is charged
+  once per click).
 
 ### Replay fallback
 
