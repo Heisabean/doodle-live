@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<g id="head">
+<path d="M 210 97 C 133 109 96 173 105 242 C 114 315 174 341 246 329 C 318 317 367 275 353 203 C 340 134 286 84 210 97 Z" fill="#f2c14e" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 213 101 C 138 112 101 175 110 242 C 119 312 177 337 247 325" fill="none" stroke="#2b2b2b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
+<path d="M 129 125 C 117 103 112 82 125 75 C 139 67 158 86 165 104" fill="#f2c14e" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 296 99 C 300 75 299 54 284 50 C 268 47 256 70 256 90" fill="#f2c14e" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 141 127 C 132 109 128 92 135 87 C 144 82 156 98 160 111" fill="#e58a8a" stroke="#2b2b2b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 285 105 C 288 85 287 67 279 65 C 269 63 262 81 262 95" fill="#e58a8a" stroke="#2b2b2b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 214 124 C 157 132 128 183 135 241 C 142 298 190 318 243 309 C 296 301 336 268 325 211 C 314 155 271 115 214 124 Z" fill="#9aa0aa" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 127 224 C 112 194 109 159 128 145 C 147 130 170 142 179 158" fill="none" stroke="#e0a92e" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 328 193 C 332 160 325 126 303 118 C 280 109 261 128 258 146" fill="none" stroke="#e0a92e" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 190 156 C 200 147 234 142 247 148" fill="none" stroke="#2b2b2b" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 223 231 L 238 229 L 232 241 Z" fill="#e58a8a" stroke="#2b2b2b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 148 300 C 152 308 156 314 160 319" fill="none" stroke="#2b2b2b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
+<path d="M 166 314 C 170 322 174 328 178 332" fill="none" stroke="#2b2b2b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
+<path d="M 300 288 C 304 296 306 302 307 308" fill="none" stroke="#2b2b2b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
+</g>
+<g id="body">
+<path d="M 232 308 C 186 308 158 342 156 388 C 154 434 188 458 232 458 C 276 459 310 435 308 389 C 306 343 278 308 232 308 Z" fill="#f2c14e" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 224 316 C 214 360 216 416 228 454" fill="none" stroke="#e0a92e" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 252 328 C 258 372 258 418 252 450" fill="none" stroke="#e0a92e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="222" cy="354" r="7" fill="#e0a92e" stroke="#2b2b2b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="224" cy="396" r="7" fill="#e0a92e" stroke="#2b2b2b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 176 340 C 172 348 170 356 170 364" fill="none" stroke="#2b2b2b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
+<path d="M 292 352 C 294 360 295 368 295 376" fill="none" stroke="#2b2b2b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
+</g>
+<g id="eyes">
+<path d="M 156 196 C 170 200 189 201 207 203" fill="none" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 291 175 C 279 183 261 190 245 197" fill="none" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 164 218 C 176 212 193 211 209 213" fill="none" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 291 198 C 277 196 261 201 247 207" fill="none" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="189" cy="214" r="4.8" fill="#2b2b2b"/>
+<circle cx="265" cy="202" r="4.8" fill="#2b2b2b"/>
+</g>
+<g id="mouth">
+<path d="M 202 283 C 218 264 252 258 274 272" fill="none" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 227 288 C 236 291 244 290 252 284" fill="none" stroke="#2b2b2b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="limbs">
+<path d="M 186 444 C 180 466 186 484 200 484 C 214 484 218 468 216 450" fill="#9aa0aa" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 270 444 C 276 466 270 484 256 484 C 242 484 238 468 240 450" fill="#9aa0aa" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 306 401 C 344 403 366 427 360 449 C 354 463 338 459 336 447 Z" fill="#9aa0aa" stroke="#2b2b2b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 172 370 C 156 378 154 396 164 402" fill="none" stroke="#2b2b2b" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</svg>

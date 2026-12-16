@@ -326,3 +326,11 @@ Nexus usage (`nexus claude usage`): Session 7 used 18 calls on deepseek-v4p1-fla
 - Added `scripts/live-check.mjs`: runs 6 requests through the built `api/draw.js` `POST` — 4 fresh draws of "우비 입은 심술쟁이 고양이" (poses sitting, walking, three-quarter, umbrella), Smirk on the sitting result, Grumpy on the smirking result. Options `--dry-run` (forced replay, no API call), `--max-upstream <n>` (default 10; stops before a request that could pass it, counting a retry as 2 via a fetch wrapper), `--out <dir>` (default `docs/live-test/<date>-live-check`), `--log` (appends call count and purposes to `NEXUS_LOG.md`). Writes each SVG, `summary.md` (served model, attempts, first-byte/total ms, element count, replay headers) and `contact.png` (each fresh draw beside its pose sketch from `src/server/rig.ts`, local headless Chrome). Reads the key only from `FIREWORKS_API_KEY` (the handler does), never prints it. Added `scripts/live-check.d.mts` types and `tests/live-check.test.ts` (option parsing, plan order, budget rule, and a full `--dry-run` subprocess run writing 6 SVGs + summary with 0 upstream calls).
 - Verification: `node scripts/live-check.mjs --dry-run --out /tmp/doodle-live-check-dry` — all 6 requests complete via forced replay, 0 upstream calls, `contact.png` rendered; the repo default output directory was not written. `npm test` — 292 passed (22 files; +8 new). `npm run build` and `npm run check:api` pass.
 - Live Fireworks calls: 0.
+
+## 2026-12-16 — live check (scripts/live-check.mjs)
+
+- Mode: live through api/draw.js POST
+- Upstream Fireworks calls: 6 (max 10)
+- Purposes: fresh sitting (1 call); fresh walking (1 call); fresh three-quarter (1 call); fresh umbrella (1 call); smirk on sitting (1 call); grumpy on smirk (1 call)
+- Output: `docs/live-test/2026-12-16-live-check`
+
