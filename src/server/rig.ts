@@ -636,23 +636,27 @@ const HERO_PUPILS: [Point, Point] = (() => {
   return [points[0]!, points[1]!];
 })();
 
-const HERO_NOSE: Point = (() => {
+const HERO_NOSE_FOUND: { point: Point; index: number } = (() => {
   // The nose is the pink element nearest the pupils (the ears are pink too).
   const mid = {
     x: (HERO_PUPILS[0].x + HERO_PUPILS[1].x) / 2,
     y: (HERO_PUPILS[0].y + HERO_PUPILS[1].y) / 2,
   };
-  let best: { point: Point; distance: number } | null = null;
-  for (const line of HERO_HEAD_ELEMENTS) {
+  let best: { point: Point; distance: number; index: number } | null = null;
+  for (let index = 0; index < HERO_HEAD_ELEMENTS.length; index += 1) {
+    const line = HERO_HEAD_ELEMENTS[index]!;
     if (parseAttributes(line).fill?.toLowerCase() !== PINK_FILL) continue;
     const centroid = elementCentroid(line);
     if (!centroid) continue;
     const distance = Math.hypot(centroid.x - mid.x, centroid.y - mid.y);
-    if (!best || distance < best.distance) best = { point: centroid, distance };
+    if (!best || distance < best.distance) best = { point: centroid, distance, index };
   }
   if (!best) throw new Error('Hero head has no nose.');
-  return best.point;
+  return { point: best.point, index: best.index };
 })();
+
+const HERO_NOSE: Point = HERO_NOSE_FOUND.point;
+const HERO_NOSE_INDEX: number = HERO_NOSE_FOUND.index;
 
 const HERO_FACE: Similarity = (() => {
   const transform = faceTransform(HERO_PUPILS, HERO_NOSE);
@@ -692,7 +696,17 @@ type PoseLayout = {
   readonly head: Similarity;
   readonly body: readonly string[];
   readonly limbs: readonly string[];
+  /**
+   * Extra similarity applied to the face (nose, eyes, mouth) inside the head
+   * frame. A sideways shift turns the face toward the near side: the nose and
+   * mouth move off the head's centerline with the eyes.
+   */
+  readonly faceOffset?: Similarity;
+  /** Indices of hero head elements left out (e.g. the far ear when turned). */
+  readonly headOmit?: readonly number[];
 };
+
+/** Hero head element indices (see HERO_CAT_SVG): 0 hood, 1/2 ears, 3/4 pink ear insides, 5 gray face, 6/7 hood rims, 8 forehead line, 9 nose. */
 
 const YELLOW = '#f2c14e';
 const GRAY = '#9aa0aa';
@@ -701,90 +715,106 @@ const RIM = '#e0a92e';
 
 export const POSE_SKETCHES: Readonly<Record<string, PoseLayout>> = {
   'three-quarter': {
-    head: poseHead(0.96, -9, -28, 0),
+    // Turned to the left: the head is rotated and shifted left, the far
+    // (right) ear and hood rim are hidden, and the face features (nose, eyes,
+    // mouth) sit off-center toward the near side.
+    head: poseHead(0.98, -14, -34, 0),
+    faceOffset: translation(-20, 4),
+    headOmit: [2, 4, 7],
     body: [
       sp(
-        'M232 310 C186 310 158 344 156 390 C154 436 188 460 232 460 C276 460 310 436 308 390 C306 344 278 310 232 310 Z',
+        'M242 312 C198 312 170 346 168 392 C166 438 198 464 242 464 C286 464 318 438 316 392 C314 346 286 312 242 312 Z',
         YELLOW,
       ),
-      sl('M224 318 C214 362 216 418 228 456', 6, RIM),
-      sl('M252 330 C258 374 258 420 252 452', 5, RIM),
-      sb(222, 356),
-      sb(224, 398),
+      sl('M220 318 C210 362 210 418 222 460', 6, RIM),
+      sl('M250 330 C256 374 256 422 250 454', 5, RIM),
+      sb(218, 356),
+      sb(220, 398),
     ],
     limbs: [
       sp(
-        'M186 446 C180 468 186 486 200 486 C214 486 218 470 216 452',
+        'M204 448 C180 454 152 462 138 474 C130 484 142 494 158 490 C184 484 208 476 220 464 Z',
         GRAY,
       ),
       sp(
-        'M270 446 C276 468 270 486 256 486 C242 486 238 470 240 452',
+        'M252 450 C240 462 226 472 220 482 C216 492 230 496 242 490 C256 482 266 468 268 454 Z',
         GRAY,
       ),
       sp(
-        'M306 402 C344 404 366 428 360 450 C354 464 338 460 336 448 Z',
+        'M310 408 C348 406 378 428 372 452 C368 466 352 460 352 448 Z',
         GRAY,
       ),
-      sl('M172 372 C156 380 154 398 164 404', 5),
+      sl('M176 372 C150 382 138 400 146 414', 5),
     ],
   },
   sitting: {
-    head: poseHead(1, 0, 0, -34),
+    // Seated: lowered hip, bent legs with feet splayed forward to either side,
+    // a curled tail and a ground line under the body.
+    head: poseHead(1, 0, 0, -18),
     body: [
       sp(
-        'M256 300 C196 300 160 336 156 386 C152 442 192 474 256 474 C320 474 360 442 356 386 C352 336 316 300 256 300 Z',
+        'M256 306 C200 306 160 342 152 396 C146 444 170 478 256 480 C342 478 366 444 360 396 C352 342 312 306 256 306 Z',
         YELLOW,
       ),
-      sl('M256 306 L256 470', 6, RIM),
-      sl('M222 330 C214 376 214 430 222 466', 5, RIM),
-      sl('M290 330 C298 376 298 430 290 466', 5, RIM),
+      sl('M256 312 L256 474', 6, RIM),
+      sl('M220 336 C212 382 212 436 222 472', 5, RIM),
+      sl('M292 336 C300 382 300 436 290 472', 5, RIM),
       sb(256, 352),
       sb(256, 398),
     ],
     limbs: [
       sp(
-        'M338 408 C378 414 386 452 350 466 C320 478 268 478 226 468 C252 452 304 450 322 432 Z',
+        'M196 428 C168 438 138 448 120 464 C108 476 118 492 138 490 C166 488 196 474 214 452 Z',
         GRAY,
       ),
       sp(
-        'M196 462 C190 478 198 490 212 490 C226 490 230 476 226 460',
+        'M316 428 C344 438 374 448 392 464 C404 476 394 492 374 490 C346 488 316 474 298 452 Z',
         GRAY,
       ),
       sp(
-        'M316 462 C322 478 314 490 300 490 C286 490 282 476 286 460',
+        'M352 426 C386 430 402 452 392 470 C384 482 368 476 370 464 Z',
         GRAY,
       ),
-      sl('M166 356 C146 366 142 388 154 398', 5),
-      sl('M346 356 C366 366 370 388 358 398', 5),
+      sl('M84 492 L428 492', 5),
+      sl('M176 358 C154 368 148 388 160 400', 5),
+      sl('M336 358 C358 368 364 388 352 400', 5),
     ],
   },
   walking: {
-    head: poseHead(0.98, -5, -16, -12),
+    // Mid-stride: the left leg reaches forward, the right leg pushes back, the
+    // opposite (right) arm swings forward across the body, and motion marks
+    // trail behind.
+    head: poseHead(0.98, -6, -12, -10),
     body: [
       sp(
-        'M246 306 C190 306 154 340 150 384 C146 430 182 456 238 458 C296 460 330 432 328 386 C326 342 300 306 246 306 Z',
+        'M250 302 C194 302 156 336 150 382 C144 428 180 456 236 458 C292 460 328 432 326 386 C324 342 300 302 250 302 Z',
         YELLOW,
       ),
-      sl('M244 312 C236 356 240 414 252 454', 6, RIM),
-      sl('M272 326 C278 370 278 416 272 450', 5, RIM),
-      sb(244, 352),
-      sb(246, 394),
+      sl('M248 308 C240 352 244 414 256 454', 6, RIM),
+      sl('M276 322 C282 366 282 416 276 450', 5, RIM),
+      sb(248, 348),
+      sb(250, 390),
     ],
     limbs: [
       sp(
-        'M196 430 C166 436 138 446 142 464 C146 478 166 476 172 464 C176 456 190 452 208 452 Z',
+        'M198 438 C168 442 136 450 108 458 C90 464 92 480 110 482 C138 484 174 474 206 462 Z',
         GRAY,
       ),
       sp(
-        'M300 448 C304 470 296 488 282 488 C268 488 264 472 270 454',
+        'M298 442 C322 448 346 460 358 474 C366 484 356 494 342 488 C322 480 302 468 284 456 Z',
         GRAY,
       ),
       sp(
-        'M328 390 C362 376 396 384 402 406 C406 420 392 426 384 414',
+        'M320 376 C292 384 256 396 226 412 C214 419 220 432 234 429 C264 421 304 406 330 392 Z',
         GRAY,
       ),
-      sl('M170 356 C148 366 144 386 156 396', 5),
-      sl('M310 356 C330 350 342 362 340 378', 5),
+      sp(
+        'M180 376 C166 382 156 392 154 404 C152 414 164 418 170 408 C176 398 184 390 194 386 Z',
+        GRAY,
+      ),
+      sl('M338 322 L392 322', 4, RIM),
+      sl('M348 352 L410 352', 4, RIM),
+      sl('M336 418 L384 418', 4, RIM),
     ],
   },
   umbrella: {
@@ -984,12 +1014,17 @@ export function buildPoseSketch(
   const recipe = recipeFor(expression);
 
   const jitter = jitterTransform(random);
+  const faceOffset = layout.faceOffset ?? IDENTITY_TRANSFORM;
   const headTransform = compose(jitter, layout.head);
-  const faceTransform = compose(headTransform, HERO_FACE);
+  const faceTransform = compose(headTransform, compose(faceOffset, HERO_FACE));
+  const omitted = new Set(layout.headOmit ?? []);
 
-  const head = HERO_HEAD_ELEMENTS.map((element) =>
-    transformElement(element, headTransform),
-  );
+  const head = HERO_HEAD_ELEMENTS.flatMap((element, index) => {
+    if (omitted.has(index)) return [];
+    const transform =
+      index === HERO_NOSE_INDEX ? compose(headTransform, faceOffset) : headTransform;
+    return [transformElement(element, transform)];
+  });
   const eyes = recipe.eyes.map((element) =>
     transformElement(element, faceTransform),
   );

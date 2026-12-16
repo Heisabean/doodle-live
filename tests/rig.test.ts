@@ -79,6 +79,60 @@ function expectClose(actual: number, expected: number, tolerance = 0.35): void {
   expect(Math.abs(actual - expected)).toBeLessThanOrEqual(tolerance);
 }
 
+const GRAY_FILL = '#9aa0aa';
+const PINK_FILL = '#e58a8a';
+
+type ShapeInfo = {
+  line: string;
+  fill: string;
+  stroke: string;
+  bbox: { minX: number; maxX: number; minY: number; maxY: number };
+};
+
+function shapeInfo(svg: string, id: string): ShapeInfo[] {
+  const lines = groupInner(svg, id)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^<(path|circle|ellipse|rect|polygon|polyline|line)\b/.test(line));
+  return lines.map((line) => {
+    const fill = /\bfill="([^"]*)"/.exec(line)?.[1] ?? '';
+    const stroke = /\bstroke="([^"]*)"/.exec(line)?.[1] ?? '';
+    let xs: number[];
+    let ys: number[];
+    if (line.startsWith('<circle')) {
+      const cx = Number(/\bcx="([^"]*)"/.exec(line)?.[1]);
+      const cy = Number(/\bcy="([^"]*)"/.exec(line)?.[1]);
+      const r = Number(/\br="([^"]*)"/.exec(line)?.[1]);
+      xs = [cx - r, cx + r];
+      ys = [cy - r, cy + r];
+    } else {
+      const numbers = pathNumbers(line);
+      xs = numbers.filter((_value, index) => index % 2 === 0);
+      ys = numbers.filter((_value, index) => index % 2 === 1);
+    }
+    return {
+      line,
+      fill,
+      stroke,
+      bbox: {
+        minX: Math.min(...xs),
+        maxX: Math.max(...xs),
+        minY: Math.min(...ys),
+        maxY: Math.max(...ys),
+      },
+    };
+  });
+}
+
+function bboxOf(shapes: ShapeInfo[]): ShapeInfo['bbox'] {
+  return {
+    minX: Math.min(...shapes.map((shape) => shape.bbox.minX)),
+    maxX: Math.max(...shapes.map((shape) => shape.bbox.maxX)),
+    minY: Math.min(...shapes.map((shape) => shape.bbox.minY)),
+    maxY: Math.max(...shapes.map((shape) => shape.bbox.maxY)),
+  };
+}
+
 describe('transforms', () => {
   it('builds a similarity that moves one point onto another', () => {
     const move = similarityFromPoints(
@@ -408,6 +462,134 @@ describe('pose sketches', () => {
     // No pose copies the hero's body and limbs.
     const heroSignature = `${groupInner(HERO_CAT_SVG, 'body')}\n${groupInner(HERO_CAT_SVG, 'limbs')}`;
     expect(signatures.has(heroSignature)).toBe(false);
+  });
+
+  it('draws sitting as a lowered, seated body on a ground line with splayed feet', () => {
+    const sketch = buildPoseSketch('sitting', 'grumpy', NO_JITTER);
+    const hero = shapeInfo(HERO_CAT_SVG, 'body');
+    const body = shapeInfo(sketch, 'body');
+    const limbs = shapeInfo(sketch, 'limbs');
+    const bodyBox = bboxOf(body);
+    const heroBox = bboxOf(hero);
+
+    // Lowered hip: the body sits lower than the standing hero's.
+    expect(bodyBox.maxY).toBeGreaterThan(heroBox.maxY + 10);
+
+    // A wide, flat ground line sits under the body.
+    const groundLines = limbs.filter(
+      (shape) =>
+        shape.fill === 'none' &&
+        shape.bbox.maxX - shape.bbox.minX > 250 &&
+        shape.bbox.maxY - shape.bbox.minY < 4 &&
+        shape.bbox.minY > bodyBox.maxY,
+    );
+    expect(groundLines.length).toBeGreaterThanOrEqual(1);
+
+    // Two gray legs bend out from the lower body and splay past its sides.
+    const legs = limbs.filter(
+      (shape) => shape.fill === GRAY_FILL && shape.bbox.minY > 420,
+    );
+    expect(legs.length).toBeGreaterThanOrEqual(2);
+    const leftLeg = legs.find((shape) => shape.bbox.minX < bodyBox.minX - 20);
+    const rightLeg = legs.find((shape) => shape.bbox.maxX > bodyBox.maxX + 20);
+    expect(leftLeg).toBeDefined();
+    expect(rightLeg).toBeDefined();
+    // Feet point forward/outward on opposite sides, not tucked under the body.
+    expect(leftLeg!.bbox.maxX).toBeLessThan(rightLeg!.bbox.minX);
+  });
+
+  it('draws walking as a real stride with opposite arm swing and motion marks', () => {
+    const sketch = buildPoseSketch('walking', 'grumpy', NO_JITTER);
+    const bodyBox = bboxOf(shapeInfo(sketch, 'body'));
+    const limbs = shapeInfo(sketch, 'limbs');
+    const bodyCenterX = (bodyBox.minX + bodyBox.maxX) / 2;
+
+    // Stride: one gray leg reaches forward-left and the other pushes back-right,
+    // both past the body sides and apart from each other.
+    const legs = limbs.filter(
+      (shape) => shape.fill === GRAY_FILL && shape.bbox.maxY > 460,
+    );
+    const forwardLeg = legs.find((shape) => shape.bbox.minX < bodyBox.minX - 30);
+    const backLeg = legs.find((shape) => shape.bbox.maxX > bodyBox.maxX + 30);
+    expect(forwardLeg).toBeDefined();
+    expect(backLeg).toBeDefined();
+    expect(forwardLeg!.bbox.maxX).toBeLessThan(backLeg!.bbox.minX);
+
+    // Arms swing opposite to the legs: a gray arm crosses the front of the
+    // body toward the forward (left) side while the other trails on the left.
+    const arms = limbs.filter(
+      (shape) => shape.fill === GRAY_FILL && shape.bbox.maxY < 440,
+    );
+    const swingingArm = arms.find(
+      (shape) =>
+        shape.bbox.minX < bodyCenterX - 20 && shape.bbox.maxX > bodyCenterX + 40,
+    );
+    const trailingArm = arms.find((shape) => shape.bbox.maxX < bodyCenterX);
+    expect(swingingArm).toBeDefined();
+    expect(trailingArm).toBeDefined();
+    expect(swingingArm).not.toBe(trailingArm);
+
+    // Motion marks: at least three short flat strokes trailing behind the body.
+    const motionMarks = limbs.filter(
+      (shape) =>
+        shape.fill === 'none' &&
+        shape.bbox.maxY - shape.bbox.minY < 4 &&
+        shape.bbox.maxX - shape.bbox.minX >= 30 &&
+        shape.bbox.maxX - shape.bbox.minX <= 90 &&
+        shape.bbox.minX > bodyBox.maxX,
+    );
+    expect(motionMarks.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('draws three-quarter turned to one side with the far ear hidden and an offset face', () => {
+    const sketch = buildPoseSketch('three-quarter', 'grumpy', NO_JITTER);
+    const heroHead = shapeInfo(HERO_CAT_SVG, 'head');
+    const head = shapeInfo(sketch, 'head');
+    const face = findFace(sketch)!;
+
+    // Far ear hidden: the head drops the far ear outline and its pink inside
+    // (plus the far hood rim), leaving only one pink ear inside.
+    expect(head.length).toBe(heroHead.length - 3);
+    const pink = (shapes: typeof head) =>
+      shapes.filter((shape) => shape.fill === PINK_FILL);
+    const faceShape = head.find((shape) => shape.fill === GRAY_FILL)!;
+    const faceBox = faceShape.bbox;
+    const faceCenterY = (faceBox.minY + faceBox.maxY) / 2;
+    const earInsets = pink(head).filter(
+      (shape) => (shape.bbox.minY + shape.bbox.maxY) / 2 < faceCenterY - 30,
+    );
+    const heroEarInsets = pink(heroHead).filter(
+      (shape) =>
+        (shape.bbox.minY + shape.bbox.maxY) / 2 <
+        (heroHead.find((item) => item.fill === GRAY_FILL)!.bbox.minY +
+          heroHead.find((item) => item.fill === GRAY_FILL)!.bbox.maxY) /
+          2 -
+          30,
+    );
+    expect(heroEarInsets.length).toBe(2);
+    expect(earInsets.length).toBe(1);
+
+    // Offset face centerline: the nose sits off the gray face's center toward
+    // the near side, not centered as on the front-facing hero.
+    const faceCenterX = (faceBox.minX + faceBox.maxX) / 2;
+    expect(face.nose.x).toBeLessThan(faceCenterX - 10);
+
+    // Head turned: the pupil line is tilted well off horizontal.
+    const angle =
+      (Math.atan2(
+        face.pupils[1].y - face.pupils[0].y,
+        face.pupils[1].x - face.pupils[0].x,
+      ) *
+        180) /
+      Math.PI;
+    expect(Math.abs(angle)).toBeGreaterThan(8);
+
+    // Body turned: the body sits offset from the head instead of stacked under it.
+    const bodyBox = bboxOf(shapeInfo(sketch, 'body'));
+    const bodyCenterX = (bodyBox.minX + bodyBox.maxX) / 2;
+    const hood = head[0]!;
+    const hoodCenterX = (hood.bbox.minX + hood.bbox.maxX) / 2;
+    expect(Math.abs(bodyCenterX - hoodCenterX)).toBeGreaterThan(10);
   });
 
   it('keeps the jitter small', () => {

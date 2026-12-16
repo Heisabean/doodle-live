@@ -334,3 +334,14 @@ Nexus usage (`nexus claude usage`): Session 7 used 18 calls on deepseek-v4p1-fla
 - Purposes: fresh sitting (1 call); fresh walking (1 call); fresh three-quarter (1 call); fresh umbrella (1 call); smirk on sitting (1 call); grumpy on smirk (1 call)
 - Output: `docs/live-test/2026-12-16-live-check`
 
+
+## 2026-12-16 — Nexus pose-fix session
+
+- Reworked three pose sketches in `src/server/rig.ts` (umbrella pose and all expression recipes unchanged; hero identity and pose sketches ON by default unchanged):
+  - sitting: lowered hip (body bottom at y≈480), body seated on a ground line at y=492, two gray bent legs splayed out past the body sides with feet forward to left and right, curled tail and both arm nubs.
+  - walking: real stride with the left leg reaching forward-left and the right leg pushing back-right, the opposite (right) arm swinging forward across the front of the body with the left arm trailing, and three short motion marks trailing behind the body.
+  - three-quarter: head rotated -14° and shifted left; the far (right) ear outline, pink ear inside and hood rim are hidden; nose, eyes and mouth are shifted 20 px toward the near side (offset face centerline); narrower body offset behind the head, feet pointing left, tail out to the right.
+- `PoseLayout` gains optional `faceOffset` (similarity applied to the face inside the head frame, including the nose element so `findFace`/`applyExpression` stay exact) and `headOmit` (hero head element indices left out). `buildPoseSketch` applies them; the nose element is transformed with `headTransform ∘ faceOffset`.
+- Added 3 structural tests in `tests/rig.test.ts` (sitting: lowered body, ground line, splayed legs; walking: stride legs, opposite arm swing, motion marks; three-quarter: hidden far ear, offset face centerline, tilted pupil line, offset body). Regenerated `docs/pose-rigs.png` with `scripts/pose-sheet.mjs`. Rebuilt `api/draw.js`.
+- Tests: 295 passed (22 files; +3 new). `npm run build` and `npm run check:api` pass.
+- Live Fireworks calls: 0.
