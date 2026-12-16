@@ -5,9 +5,11 @@
  * 1. Builds the app (vite build).
  * 2. Serves dist/ with `vite preview` on a free port.
  * 3. Launches headless Google Chrome at /?selftest=1 (no network, no API) and
- *    dumps the DOM. The page runs the real exportSpriteSheet() canvas path,
- *    measures the pixel difference between tiles 0/1, 1/2, 0/2 and writes JSON
- *    (including the PNG data URL) into <pre id="selftest-result">.
+ *    dumps the DOM. The page runs the real exportSpriteSheet() path (SVG
+ *    filters with a JavaScript canvas-bake fallback), reports which path was
+ *    used and probes both paths, measures the pixel difference between tiles
+ *    0/1, 1/2, 0/2 and writes JSON (including the PNG data URL) into
+ *    <pre id="selftest-result">.
  * 4. Writes docs/sprite-sheet-hero.png and docs/boil-verification.md.
  * 5. Exits non-zero if any tile is empty or any pair differs in fewer than
  *    0.5% of the character pixels.
@@ -177,7 +179,12 @@ async function main() {
 
     const pairs = result.pairs ?? [];
     const tiles = result.tilesNonTransparent ?? [];
+    const exportPath = result.path;
+    const pathResults = result.paths ?? {};
     const failures = [];
+    if (exportPath !== 'svg' && exportPath !== 'canvas') {
+      failures.push(`selftest did not report which export path was used (got ${JSON.stringify(exportPath)})`);
+    }
     if (tiles.length !== 3 || tiles.some((count) => count <= 0)) {
       failures.push(`empty tile: non-transparent pixels = ${JSON.stringify(tiles)}`);
     }
@@ -188,6 +195,16 @@ async function main() {
         );
       }
     }
+    if (pathResults.canvas && !pathResults.canvas.ok) {
+      failures.push(
+        `canvas boil fallback failed: ${pathResults.canvas.error ?? 'pixel check did not pass'}`,
+      );
+    }
+
+    const pathLabel = (path) =>
+      path === 'svg'
+        ? '`svg` (SVG feTurbulence + feDisplacementMap filters)'
+        : '`canvas` (JavaScript boil baked on canvas)';
 
     const lines = [];
     lines.push('# Line boil verification');
@@ -198,10 +215,11 @@ async function main() {
     lines.push('');
     lines.push(
       'The page ran in `?selftest=1` mode (no network, no API): it loaded `src/examples/hero-cat.svg`, built the 3 boil frames with `feTurbulence` seeds ' +
-        `${JSON.stringify(result.seeds)} (baseFrequency/numOctaves/scale defaults in src/boil/frames.ts), composed the 1536x512 sprite sheet, rasterized it through the real \`exportSpriteSheet()\` Image + canvas path, and compared the PNG tiles pixel by pixel (threshold: max RGBA channel delta > ${result.threshold}).`,
+        `${JSON.stringify(result.seeds)} (baseFrequency/numOctaves/scale defaults in src/boil/frames.ts), composed the 1536x512 sprite sheet, exported it through the real \`exportSpriteSheet()\` path, and compared the exported PNG tiles pixel by pixel (threshold: max RGBA channel delta > ${result.threshold}).`,
     );
     lines.push('');
     lines.push(`- PNG: \`docs/sprite-sheet-hero.png\` (${result.width}x${result.height}, ${size} bytes)`);
+    lines.push(`- Export path used: ${pathLabel(exportPath)}`);
     lines.push(`- Non-transparent pixels per tile (512x512): ${tiles.join(' / ')}`);
     lines.push(`- Pass threshold: each pair must differ in at least ${MIN_DIFF_PCT}% of character pixels`);
     lines.push('');
@@ -213,12 +231,30 @@ async function main() {
       );
     }
     lines.push('');
-    lines.push(`Result: ${failures.length === 0 ? 'PASS — the boil is visible in the exported PNG.' : `FAIL — ${failures.join('; ')}`}`);
+    lines.push('## Export paths probed by `?selftest=1`');
+    lines.push('');
+    lines.push('The exporter checks the PNG pixels after drawing the sheet on canvas. Every tile must be non-empty and every pair of tiles must differ. If SVG filters were ignored, the image could not be decoded, or the canvas is unreadable, the boil is baked in JavaScript on canvas (seeded value-noise displacement).');
+    lines.push('');
+    lines.push('| Path | Result | Detail |');
+    lines.push('| --- | --- | --- |');
+    for (const path of ['svg', 'canvas']) {
+      const probe = pathResults[path];
+      if (!probe) {
+        lines.push(`| ${pathLabel(path)} | not reported | — |`);
+        continue;
+      }
+      const detail = probe.ok
+        ? `diffs ${(probe.pairs ?? []).map((pair) => `${pair.pair}: ${pair.diffPct}%`).join(', ')}`
+        : probe.error ?? 'pixel check did not pass';
+      lines.push(`| ${pathLabel(path)} | ${probe.ok ? 'PASS' : 'not usable in this browser'} | ${detail} |`);
+    }
+    lines.push('');
+    lines.push(`Result: ${failures.length === 0 ? `PASS — the boil is visible in the exported PNG (path: ${exportPath}).` : `FAIL — ${failures.join('; ')}`}`);
     lines.push('');
     lines.push('## Known risk');
     lines.push('');
     lines.push(
-      'Only Chrome was verified. Canvas rasterization of SVG filters (feTurbulence + feDisplacementMap) can differ in Safari and Firefox; the export may look different or lack the boil there. Verify in those browsers before relying on them.',
+      'Only Chrome was verified. Canvas rasterization of SVG filters (feTurbulence + feDisplacementMap) can differ in Safari and Firefox. The page now checks the exported pixels and bakes the boil on canvas when the filters are ignored or the image/canvas path fails, and falls back from `blob:` to `data:` SVG URLs; Safari and Firefox still need a real browser run of `/?selftest=1` to confirm which path they take.',
     );
     lines.push('');
     await writeFile(mdOut, lines.join('\n'), 'utf8');
@@ -231,6 +267,7 @@ async function main() {
       );
     }
     console.log(`  non-transparent pixels per tile: ${tiles.join(' / ')}`);
+    console.log(`  export path used: ${exportPath}`);
 
     if (failures.length > 0) fail(failures.join('; '));
     console.log('verify-boil: PASS');

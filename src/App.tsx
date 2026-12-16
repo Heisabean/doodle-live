@@ -10,6 +10,7 @@ import { SvgStreamParser } from './svg/stream';
 import { sanitizeSvg } from './svg/sanitize';
 import { BOIL_FPS, BOIL_FRAME_COUNT, buildBoilFrames } from './boil/frames';
 import { exportSpriteSheet } from './export/spritesheet';
+import { downloadBlob } from './export/download';
 import {
   canFollowUp,
   completionStatus,
@@ -239,14 +240,7 @@ function DoodleApp() {
     setExporting(true);
     try {
       const { blob } = await exportSpriteSheet(svg);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = 'doodle-live-sheet.png';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      downloadBlob(blob, 'doodle-live-sheet.png');
       setStatus('Sprite sheet exported (doodle-live-sheet.png).');
     } catch (error) {
       setStatus(`Export failed: ${(error as Error).message}`);

@@ -1,28 +1,42 @@
 /**
- * ?selftest=1 mode: no network, no API. Loads the canonical hero cat, builds
- * the 3 boil frames, runs the REAL exportSpriteSheet() canvas path, and
- * measures the pixel difference between the exported PNG tiles to prove the
- * line boil survives rasterization.
+ * ?selftest=1 mode: no network, no API. Loads the canonical hero cat and runs
+ * the REAL exportSpriteSheet() path, then measures the exported PNG tiles
+ * pixel by pixel to prove the line boil survives rasterization. Reports which
+ * path (SVG filters or JavaScript canvas bake) produced the sheet and probes
+ * both paths for diagnostics.
  */
 import { HERO_CAT_SVG } from './examples/hero-cat';
 import { sanitizeSvg } from './svg/sanitize';
-import { BOIL_FRAME_COUNT, BOIL_SEEDS, BOIL_TILE_SIZE, buildBoilFrames } from './boil/frames';
-import { composeSpriteSheetSvg, rasterizeSvgToPng } from './export/spritesheet';
+import { BOIL_FRAME_COUNT, BOIL_SEEDS, BOIL_TILE_SIZE } from './boil/frames';
+import {
+  exportSpriteSheet,
+  type ExportPath,
+} from './export/spritesheet';
+import {
+  SPRITE_DIFF_THRESHOLD,
+  SPRITE_MIN_DIFF_PCT,
+  verifySpriteSheetPixels,
+  type PairDiff,
+} from './export/verify';
 
-export const SELFTEST_DIFF_THRESHOLD = 16;
-export const SELFTEST_MIN_DIFF_PCT = 0.5;
+export const SELFTEST_DIFF_THRESHOLD = SPRITE_DIFF_THRESHOLD;
+export const SELFTEST_MIN_DIFF_PCT = SPRITE_MIN_DIFF_PCT;
 
-export type PairDiff = {
-  pair: string;
-  diffPixels: number;
-  unionNonTransparent: number;
-  diffPct: number;
-  pass: boolean;
+export type SelftestPathResult = {
+  path: ExportPath;
+  ok: boolean;
+  error?: string;
+  tilesNonTransparent?: number[];
+  pairs?: PairDiff[];
 };
 
 export type SelftestResult = {
   ok: boolean;
   error?: string;
+  /** Which path the auto export used for the PNG below. */
+  path?: ExportPath;
+  /** Diagnostics for each forced path ('svg' and 'canvas'). */
+  paths?: Partial<Record<ExportPath, SelftestPathResult>>;
   width?: number;
   height?: number;
   tileSize?: number;
@@ -53,64 +67,22 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/** Compare RGBA tiles from one 1536x512 pixel buffer. */
-export function diffTiles(
-  pixels: Uint8ClampedArray,
-  width: number,
-  tileSize: number,
-  tileCount: number,
-  threshold: number,
-  minDiffPct: number,
-): { tilesNonTransparent: number[]; pairs: PairDiff[] } {
-  const tilesNonTransparent: number[] = [];
-  for (let tile = 0; tile < tileCount; tile += 1) {
-    let count = 0;
-    for (let y = 0; y < tileSize; y += 1) {
-      for (let x = 0; x < tileSize; x += 1) {
-        const offset = (y * width + x + tile * tileSize) * 4;
-        if (pixels[offset + 3]! > 0) count += 1;
-      }
-    }
-    tilesNonTransparent.push(count);
+async function probePath(safeSvg: string, mode: ExportPath): Promise<SelftestPathResult> {
+  try {
+    const result = await exportSpriteSheet(safeSvg, { mode });
+    return {
+      path: result.path,
+      ok: result.verification.ok,
+      tilesNonTransparent: result.verification.tilesNonTransparent,
+      pairs: result.verification.pairs,
+    };
+  } catch (error) {
+    return {
+      path: mode,
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
-
-  const pairs: PairDiff[] = [];
-  for (let a = 0; a < tileCount; a += 1) {
-    for (let b = a + 1; b < tileCount; b += 1) {
-      let diffPixels = 0;
-      let unionNonTransparent = 0;
-      for (let y = 0; y < tileSize; y += 1) {
-        for (let x = 0; x < tileSize; x += 1) {
-          const oa = (y * width + x + a * tileSize) * 4;
-          const ob = (y * width + x + b * tileSize) * 4;
-          const aa = pixels[oa + 3]!;
-          const ab = pixels[ob + 3]!;
-          if (aa === 0 && ab === 0) continue;
-          unionNonTransparent += 1;
-          const delta = Math.max(
-            Math.abs(pixels[oa]! - pixels[ob]!),
-            Math.abs(pixels[oa + 1]! - pixels[ob + 1]!),
-            Math.abs(pixels[oa + 2]! - pixels[ob + 2]!),
-            Math.abs(aa - ab),
-          );
-          if (delta > threshold) diffPixels += 1;
-        }
-      }
-      const diffPct =
-        unionNonTransparent > 0
-          ? Math.round((diffPixels / unionNonTransparent) * 100 * 1000) / 1000
-          : 0;
-      pairs.push({
-        pair: `${a}-${b}`,
-        diffPixels,
-        unionNonTransparent,
-        diffPct,
-        pass: unionNonTransparent > 0 && diffPct >= minDiffPct,
-      });
-    }
-  }
-
-  return { tilesNonTransparent, pairs };
 }
 
 export async function runSelftest(): Promise<SelftestResult> {
@@ -119,18 +91,16 @@ export async function runSelftest(): Promise<SelftestResult> {
     const safe = sanitizeSvg(HERO_CAT_SVG);
     if (!safe) throw new Error('Sanitized hero SVG is empty.');
 
-    const frames = buildBoilFrames(safe);
-    if (frames.length !== BOIL_FRAME_COUNT) {
-      throw new Error(`Expected ${BOIL_FRAME_COUNT} frames, got ${frames.length}.`);
+    // Real export path (auto: SVG filters with a canvas-bake fallback).
+    const exported = await exportSpriteSheet(safe);
+    const pngDataUrl = await blobToDataUrl(exported.blob);
+    const { width, height } = exported;
+    const tileSize = exported.width / BOIL_FRAME_COUNT;
+    if (tileSize !== BOIL_TILE_SIZE) {
+      throw new Error(`Expected tile size ${BOIL_TILE_SIZE}, got ${tileSize}.`);
     }
 
-    // Use the same pure compose + real rasterize path as the export button.
-    const sheetSvg = composeSpriteSheetSvg(frames);
-    const width = BOIL_TILE_SIZE * BOIL_FRAME_COUNT;
-    const height = BOIL_TILE_SIZE;
-    const blob = await rasterizeSvgToPng(sheetSvg, width, height);
-    const pngDataUrl = await blobToDataUrl(blob);
-
+    // Decode the actual PNG and check its pixels (not just the pre-encode canvas).
     const image = await loadImage(pngDataUrl);
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -141,28 +111,29 @@ export async function runSelftest(): Promise<SelftestResult> {
     context.drawImage(image, 0, 0, width, height);
     const imageData = context.getImageData(0, 0, width, height);
 
-    const { tilesNonTransparent, pairs } = diffTiles(
+    const verification = verifySpriteSheetPixels(
       imageData.data,
       width,
-      BOIL_TILE_SIZE,
+      tileSize,
       BOIL_FRAME_COUNT,
-      SELFTEST_DIFF_THRESHOLD,
-      SELFTEST_MIN_DIFF_PCT,
     );
 
-    const allNonEmpty = tilesNonTransparent.every((count) => count > 0);
-    const allPass = pairs.every((pair) => pair.pass);
+    // Probe both paths so the report shows what each does in this browser.
+    const svgProbe = await probePath(safe, 'svg');
+    const canvasProbe = await probePath(safe, 'canvas');
 
     return {
-      ok: allNonEmpty && allPass,
+      ok: verification.ok,
+      path: exported.path,
+      paths: { svg: svgProbe, canvas: canvasProbe },
       width,
       height,
-      tileSize: BOIL_TILE_SIZE,
-      threshold: SELFTEST_DIFF_THRESHOLD,
-      minDiffPct: SELFTEST_MIN_DIFF_PCT,
+      tileSize,
+      threshold: SPRITE_DIFF_THRESHOLD,
+      minDiffPct: SPRITE_MIN_DIFF_PCT,
       seeds: BOIL_SEEDS,
-      tilesNonTransparent,
-      pairs,
+      tilesNonTransparent: verification.tilesNonTransparent,
+      pairs: verification.pairs,
       elapsedMs: Math.round(performance.now() - startedAt),
       pngDataUrl,
     };
