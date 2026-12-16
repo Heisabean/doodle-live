@@ -176,7 +176,7 @@ describe('App follow-ups', () => {
 
     await click('Smirk');
     expect(calls).toHaveLength(2);
-    expect(calls[1]!.body.input).toBe('same cat, now smirking');
+    expect(calls[1]!.body.input).toBe('same character, now smirking');
     const previous = calls[1]!.body.previousSvg;
     expect(typeof previous).toBe('string');
     expect(previous as string).toContain('<svg');
@@ -185,7 +185,7 @@ describe('App follow-ups', () => {
 
     await click('Grumpy');
     expect(calls).toHaveLength(3);
-    expect(calls[2]!.body.input).toBe('same cat, now grumpy');
+    expect(calls[2]!.body.input).toBe('same character, now grumpy');
     expect(calls[2]!.body.previousSvg).toBe(previous);
   });
 
@@ -203,7 +203,7 @@ describe('App follow-ups', () => {
     expect(calls).toHaveLength(3);
     expect(firstSignal.aborted).toBe(true);
     expect(calls[2]!.signal.aborted).toBe(false);
-    expect(calls[2]!.body.input).toBe('same cat, now grumpy');
+    expect(calls[2]!.body.input).toBe('same character, now grumpy');
   });
 
   it('keeps the last good drawing and shows a stopped-early status', async () => {
@@ -338,5 +338,28 @@ describe('App replay fallback', () => {
     pending.close();
     await waitFor(() => container.textContent!.includes('Complete.'));
     expect(container.textContent).not.toContain('Recorded example (replay)');
+  });
+
+  it('returns to the previous complete drawing when a follow-up stops early', async () => {
+    responder = () => completeResponse();
+    await submitPrompt();
+    expect(container.querySelector('.svg-host')!.innerHTML).toContain('M256 92');
+
+    responder = () =>
+      partialResponse(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><g id="eyes"><circle cx="1" cy="1" r="2"/></g>',
+      );
+    await click('Smirk');
+    await waitFor(() => container.textContent!.includes('Stopped early'));
+
+    const html = container.querySelector('.svg-host')!.innerHTML;
+    expect(html).toContain('M256 92');
+    expect(html).not.toContain('cx="1"');
+    expect(button('Smirk').disabled).toBe(false);
+
+    // The next follow-up still starts from the last complete drawing.
+    await click('Grumpy');
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.body.previousSvg).toContain('M256 92');
   });
 });

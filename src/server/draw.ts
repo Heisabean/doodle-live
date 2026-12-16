@@ -15,6 +15,7 @@
  */
 import { SYSTEM_PROMPT } from '../prompt';
 import { HERO_CAT_SVG } from '../examples/hero-cat';
+import { canonicalizeDrawing } from './previous';
 import {
   buildPoseSketch,
   expressionElements,
@@ -192,7 +193,7 @@ export function resolvePose(
 
 /** True when the prompt mentions a cat in English or Korean. */
 export function mentionsCat(input: string): boolean {
-  return /\bcat/i.test(input) || input.includes('고양이');
+  return /\bcats?\b/i.test(input) || input.includes('고양이');
 }
 
 /**
@@ -470,8 +471,9 @@ function readInput(payload: unknown): string {
 }
 
 /**
- * Read the optional previousSvg conversation context. Only the type and the
- * length are checked; the value is passed through to the model as text.
+ * Read the optional previousSvg conversation context. It is rebuilt from
+ * allowed SVG tags and typed attribute values (one element per line) before it
+ * can be sent upstream; anything that is not one complete drawing is a 400.
  */
 function readPreviousSvg(
   payload: unknown,
@@ -488,7 +490,14 @@ function readPreviousSvg(
       error: `previousSvg must be ${MAX_PREVIOUS_SVG_CHARS} characters or fewer.`,
     };
   }
-  return { ok: true, value: raw };
+  const canonical = canonicalizeDrawing(raw);
+  if (!canonical) {
+    return {
+      ok: false,
+      error: 'previousSvg must be one complete SVG drawing.',
+    };
+  }
+  return { ok: true, value: canonical };
 }
 
 /**
@@ -728,20 +737,58 @@ export async function POST(request: Request): Promise<Response> {
     if (request.signal.aborted) attemptController.abort();
     else request.signal.addEventListener('abort', onRequestAbort, { once: true });
 
+    // The first-byte budget starts before fetch() and covers waiting for the
+    // response headers as well as the first drawing chunk.
+    const firstByteDeadline = Date.now() + firstByteTimeout;
+    const headerBudget = Math.max(
+      0,
+      Math.min(firstByteDeadline, deadline) - Date.now(),
+    );
+    let headersTimedOut = false;
     let upstream: Response;
     try {
-      upstream = await fetch(FIREWORKS_CHAT_URL, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${apiKey}`,
-        },
-        body: upstreamBodyText,
-        signal: attemptController.signal,
+      upstream = await new Promise<Response>((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          headersTimedOut = true;
+          attemptController.abort();
+          reject(new Error('first-byte-timeout'));
+        }, headerBudget);
+        fetch(FIREWORKS_CHAT_URL, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${apiKey}`,
+          },
+          body: upstreamBodyText,
+          signal: attemptController.signal,
+        }).then(
+          (response) => {
+            if (settled) {
+              response.body?.cancel().catch(() => {});
+              return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            resolve(response);
+          },
+          (error) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(error);
+          },
+        );
       });
     } catch {
       request.signal.removeEventListener('abort', onRequestAbort);
       if (request.signal.aborted) return fallback('connect-failed');
+      if (headersTimedOut) {
+        if (attempts === 1 && Date.now() < deadline) continue;
+        return fallback('first-byte-timeout', 0);
+      }
       if (attempts === 1 && Date.now() < deadline) continue;
       return fallback('connect-failed');
     }
@@ -784,14 +831,16 @@ export async function POST(request: Request): Promise<Response> {
 
     const reader = upstream.body.getReader();
     const buffered: string[] = [];
-    let sawDataEvent = false;
+    let sawDrawing = false;
     let upstreamDone = false;
     let reroll = false;
     let timedOut = false;
     let readFailed = false;
-    const firstByteDeadline = Date.now() + firstByteTimeout;
 
-    while (!sawDataEvent && !upstreamDone) {
+    // Wait for the first piece of actual drawing content. A 200 with only a
+    // role chunk, an error event, reasoning-only deltas, an empty body or a
+    // non-SSE body never becomes a live stream: it retries once, then replays.
+    while (!sawDrawing && !upstreamDone) {
       const remaining = Math.min(firstByteDeadline, deadline) - Date.now();
       if (remaining <= 0) {
         timedOut = true;
@@ -811,18 +860,27 @@ export async function POST(request: Request): Promise<Response> {
         break;
       }
       const parsed = extractor.push(result.value);
-      if (parsed.sawData) sawDataEvent = true;
       if (parsed.done) upstreamDone = true;
       for (const delta of parsed.deltas) {
-        if (delta.length > 0) buffered.push(delta);
+        if (delta.length > 0) {
+          buffered.push(delta);
+          sawDrawing = true;
+        }
       }
       if (servedModel && attempts === 1 && isSlowModel(servedModel, slowModels)) {
         reroll = true;
         break;
       }
     }
+    if (upstreamDone && !sawDrawing) {
+      const tail = extractor.flush();
+      if (tail.length > 0) {
+        buffered.push(tail);
+        sawDrawing = true;
+      }
+    }
 
-    if (reroll || timedOut || readFailed) {
+    if (reroll || timedOut || readFailed || !sawDrawing) {
       attemptController.abort();
       try {
         await reader.cancel();
@@ -834,7 +892,8 @@ export async function POST(request: Request): Promise<Response> {
       if (attempts === 1 && Date.now() < deadline) continue;
       if (timedOut) return fallback('first-byte-timeout', upstream.status);
       if (reroll) return fallback('slow-model', upstream.status);
-      return fallback('upstream-error', upstream.status);
+      if (readFailed) return fallback('upstream-error', upstream.status);
+      return fallback('no-drawing', upstream.status);
     }
 
     const attemptsUsed = attempts;

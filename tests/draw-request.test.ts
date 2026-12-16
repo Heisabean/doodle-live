@@ -11,8 +11,8 @@ describe('draw request bodies', () => {
   it('exposes Smirk and Grumpy follow-ups with the exact inputs', () => {
     expect(FOLLOW_UPS.map((item) => item.label)).toEqual(['Smirk', 'Grumpy']);
     expect(FOLLOW_UPS.map((item) => item.input)).toEqual([
-      'same cat, now smirking',
-      'same cat, now grumpy',
+      'same character, now smirking',
+      'same character, now grumpy',
     ]);
   });
 
@@ -20,13 +20,13 @@ describe('draw request bodies', () => {
     const previousSvg = '<svg viewBox="0 0 512 512"><g id="head"><path d="M0 0"/></g></svg>';
     const smirk = buildFollowUpBody('smirk', previousSvg);
     expect(smirk).toEqual({
-      input: 'same cat, now smirking',
+      input: 'same character, now smirking',
       previousSvg,
     });
     expect(JSON.parse(JSON.stringify(smirk)).previousSvg).toBe(previousSvg);
 
     const grumpy = buildFollowUpBody(FOLLOW_UPS[1]!, previousSvg);
-    expect(grumpy.input).toBe('same cat, now grumpy');
+    expect(grumpy.input).toBe('same character, now grumpy');
     expect(grumpy.previousSvg).toBe(previousSvg);
   });
 

@@ -38,6 +38,7 @@ import {
   recipeFor,
 } from '../src/server/rig';
 import { HERO_CAT_SVG } from '../src/examples/hero-cat';
+import { canonicalizeDrawing } from '../src/server/previous';
 
 const handler = POST;
 
@@ -461,7 +462,10 @@ describe('POST /api/draw', () => {
       'assistant',
       'user',
     ]);
-    expect(body.messages[1]?.content).toBe(previousSvg);
+    expect(body.messages[1]?.content).toBe(canonicalizeDrawing(previousSvg));
+    expect(body.messages[1]?.content).toBe(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">\n<circle r="4"/>\n</svg>',
+    );
     expect(body.messages[2]?.content).toContain('same cat, now smirking');
     expect(body.messages[2]?.content).toContain(CONTINUATION_INSTRUCTION);
   });
@@ -634,7 +638,7 @@ describe('POST /api/draw', () => {
       'assistant',
       'user',
     ]);
-    expect(body.messages[1]?.content).toBe(previousSvg);
+    expect(body.messages[1]?.content).toBe(canonicalizeDrawing(previousSvg));
     expect(body.messages[2]?.content).toContain(CONTINUATION_INSTRUCTION);
     expect(CONTINUATION_INSTRUCTION).toContain('id="body"');
     expect(CONTINUATION_INSTRUCTION).toContain('id="limbs"');

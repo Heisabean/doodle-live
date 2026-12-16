@@ -13,8 +13,8 @@ export type FollowUp = {
 };
 
 export const FOLLOW_UPS: readonly FollowUp[] = [
-  { key: 'smirk', label: 'Smirk', input: 'same cat, now smirking' },
-  { key: 'grumpy', label: 'Grumpy', input: 'same cat, now grumpy' },
+  { key: 'smirk', label: 'Smirk', input: 'same character, now smirking' },
+  { key: 'grumpy', label: 'Grumpy', input: 'same character, now grumpy' },
 ];
 
 export function buildGenerateBody(input: string): GenerateBody {

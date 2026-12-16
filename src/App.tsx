@@ -126,7 +126,10 @@ function DoodleApp() {
   }, [boil, svg]);
 
   const runDraw = useCallback(
-    async (body: Record<string, unknown>, options: { clearComplete: boolean }) => {
+    async (
+      body: Record<string, unknown>,
+      options: { clearComplete: boolean; restoreSvg?: string },
+    ) => {
       // A new click cancels any request still in flight.
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -200,11 +203,20 @@ function DoodleApp() {
           }
         }
 
+        // An interrupted follow-up returns to the last complete drawing
+        // instead of leaving a half-finished face on the stage.
+        if (!finished && options.restoreSvg) {
+          setSvg(options.restoreSvg);
+        }
+
         const completeMs = Math.round(performance.now() - startedAt);
         setHud((current) => ({ ...current, completeMs }));
         setStatus(completionStatus({ finished, renderedAnything }));
       } catch (error) {
         if ((error as Error).name === 'AbortError') return;
+        if (options.restoreSvg && renderedAnything) {
+          setSvg(options.restoreSvg);
+        }
         setStatus(
           `Error: ${(error as Error).message} The last good render is kept.`,
         );
@@ -230,7 +242,10 @@ function DoodleApp() {
   const followUp = useCallback(
     (item: FollowUp) => {
       if (!canFollowUp(lastCompleteSvg)) return;
-      void runDraw(buildFollowUpBody(item, lastCompleteSvg), { clearComplete: false });
+      void runDraw(buildFollowUpBody(item, lastCompleteSvg), {
+        clearComplete: false,
+        restoreSvg: lastCompleteSvg,
+      });
     },
     [lastCompleteSvg, runDraw],
   );

@@ -21,6 +21,7 @@ export type ReplayReason =
   | 'slow-model'
   | 'connect-failed'
   | 'first-byte-timeout'
+  | 'no-drawing'
   | 'rate-limit'
   | 'busy'
   | 'http-429'
@@ -45,6 +46,8 @@ export const REPLAY_REASON_SENTENCES: Readonly<Record<ReplayReason, string>> = {
     'The live drawing service could not be reached, so the recorded example is shown.',
   'first-byte-timeout':
     'The live drawing service took too long to start, so the recorded example is shown.',
+  'no-drawing':
+    'The live drawing service returned no drawing, so the recorded example is shown.',
   'rate-limit':
     'Too many requests from this connection; showing the recorded example. Try again in a minute.',
   busy:
