@@ -345,3 +345,11 @@ Nexus usage (`nexus claude usage`): Session 7 used 18 calls on deepseek-v4p1-fla
 - Added 3 structural tests in `tests/rig.test.ts` (sitting: lowered body, ground line, splayed legs; walking: stride legs, opposite arm swing, motion marks; three-quarter: hidden far ear, offset face centerline, tilted pupil line, offset body). Regenerated `docs/pose-rigs.png` with `scripts/pose-sheet.mjs`. Rebuilt `api/draw.js`.
 - Tests: 295 passed (22 files; +3 new). `npm run build` and `npm run check:api` pass.
 - Live Fireworks calls: 0.
+
+## 2026-12-16 — live check (scripts/live-check.mjs)
+
+- Mode: live through api/draw.js POST
+- Upstream Fireworks calls: 6 (max 10)
+- Purposes: fresh sitting (1 call); fresh walking (1 call); fresh three-quarter (1 call); fresh umbrella (1 call); smirk on sitting (1 call); grumpy on smirk (1 call)
+- Output: `docs/live-test/2026-12-16-posefix`
+
