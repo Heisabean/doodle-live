@@ -23,6 +23,7 @@ import {
   type DrawPhase,
 } from './progress';
 import { FOLLOW_UPS, buildFollowUpBody, buildGenerateBody, type FollowUp } from './drawRequest';
+import { openDrawStream, replayReasonSentence } from './drawStream';
 import { runSelftest, type SelftestResult } from './selftest';
 import './App.css';
 
@@ -35,7 +36,13 @@ type Hud = {
   completeMs: number | null;
 };
 
-const EMPTY_META: DrawMeta = { model: null, attempts: null, pose: null, replay: false };
+const EMPTY_META: DrawMeta = {
+  model: null,
+  attempts: null,
+  pose: null,
+  replay: false,
+  replayReason: null,
+};
 
 function isSelftestMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -134,33 +141,26 @@ function DoodleApp() {
       setStatus('Drawing…');
       setPhase('waiting');
       setElapsedMs(0);
-      setMeta(EMPTY_META);
       setHud({ firstShapeMs: null, completeMs: null });
       if (options.clearComplete) setLastCompleteSvg('');
 
       try {
-        const response = await fetch('/api/draw', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
+        const opened = await openDrawStream(body, {
           signal: controller.signal,
         });
-
-        if (!response.ok) {
-          let message = 'Request failed.';
-          try {
-            const data = (await response.json()) as { error?: unknown };
-            if (typeof data?.error === 'string') message = data.error;
-          } catch {
-            // Keep the generic message.
-          }
-          throw new Error(message);
-        }
-
+        const response = opened.response;
         if (!response.body) throw new Error('No stream returned.');
 
-        // Response headers: replay label, served model, attempts, pose.
-        setMeta(readDrawMeta(response.headers));
+        // Response labels: replay, served model, attempts, pose. They are
+        // applied with the drawing on the stage so the old badge stays until
+        // a new drawing replaces it.
+        const responseMeta = readDrawMeta(response.headers);
+        let metaCommitted = false;
+        const commitMeta = () => {
+          if (metaCommitted) return;
+          metaCommitted = true;
+          setMeta(responseMeta);
+        };
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -177,6 +177,7 @@ function DoodleApp() {
           if (safe) {
             setSvg(safe);
             renderedAnything = true;
+            commitMeta();
           }
 
           if (firstShapeMs === null) {
@@ -187,6 +188,8 @@ function DoodleApp() {
             }));
           }
         }
+
+        commitMeta();
 
         const finished = parser.finished;
         if (finished) {
@@ -299,7 +302,12 @@ function DoodleApp() {
 
       <div className="stage" aria-label="Generated character">
         {meta.replay ? (
-          <span className="replay-badge">Recorded example (replay)</span>
+          <>
+            <span className="replay-badge">Recorded example (replay)</span>
+            <span className="replay-reason">
+              {replayReasonSentence(meta.replayReason)}
+            </span>
+          </>
         ) : null}
         {meta.pose ? <span className="pose-label">Pose: {meta.pose}</span> : null}
         {displayedSvg ? (

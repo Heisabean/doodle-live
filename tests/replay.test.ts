@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import handler, { REPLAY_HEADER, resetRateLimit } from '../api/draw';
+import { POST as handler, REPLAY_HEADER, resetRateLimit } from '../src/server/draw';
 import { SvgStreamParser } from '../src/svg/stream';
 import { sanitizeSvg } from '../src/svg/sanitize';
 import { HERO_CAT_SVG } from '../src/examples/hero-cat';

@@ -48,12 +48,14 @@ describe('progress helpers', () => {
       'x-doodle-attempts': '2',
       'x-doodle-pose': 'sitting',
       'x-doodle-replay': '1',
+      'x-doodle-replay-reason': 'no-key',
     });
     expect(readDrawMeta(headers)).toEqual({
       model: 'accounts/fireworks/models/deepseek-v4',
       attempts: 2,
       pose: 'sitting',
       replay: true,
+      replayReason: 'no-key',
     });
 
     expect(readDrawMeta(new Headers())).toEqual({
@@ -61,7 +63,11 @@ describe('progress helpers', () => {
       attempts: null,
       pose: null,
       replay: false,
+      replayReason: null,
     });
+    expect(
+      readDrawMeta(new Headers({ 'x-doodle-replay-reason': 'no-key' })).replayReason,
+    ).toBeNull();
     expect(readDrawMeta(new Headers({ 'x-doodle-attempts': 'abc' })).attempts).toBeNull();
   });
 

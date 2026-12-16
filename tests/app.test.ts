@@ -60,6 +60,27 @@ function hangingResponse(signal: AbortSignal): Response {
   return new Response(stream, { status: 200 });
 }
 
+/** A 200 response whose body the test feeds and closes by hand. */
+function controlledResponse(): {
+  response: Response;
+  send: (text: string) => void;
+  close: () => void;
+} {
+  const encoder = new TextEncoder();
+  let streamController: ReadableStreamDefaultController<Uint8Array> | null =
+    null;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+    },
+  });
+  return {
+    response: new Response(stream, { status: 200 }),
+    send: (text) => streamController?.enqueue(encoder.encode(text)),
+    close: () => streamController?.close(),
+  };
+}
+
 function button(label: string): HTMLButtonElement {
   const found = Array.from(container.querySelectorAll('button')).find(
     (item) => item.textContent === label,
@@ -87,6 +108,17 @@ async function click(label: string): Promise<void> {
     button(label).click();
   });
   await settle();
+}
+
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 4000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('waitFor timed out');
+    await settle(20);
+  }
 }
 
 beforeEach(async () => {
@@ -202,5 +234,109 @@ describe('App follow-ups', () => {
     await click('Boil');
     expect(button('Boil').getAttribute('aria-pressed')).toBe('false');
     expect(container.querySelector('.svg-host')!.innerHTML).not.toContain('feTurbulence');
+  });
+});
+
+describe('App replay fallback', () => {
+  it('labels a server replay and says why', async () => {
+    responder = () =>
+      completeResponse({
+        'x-doodle-replay': '1',
+        'x-doodle-replay-reason': 'no-key',
+      });
+
+    await submitPrompt();
+
+    expect(container.textContent).toContain('Recorded example (replay)');
+    expect(container.querySelector('.replay-reason')!.textContent).toContain(
+      'not configured',
+    );
+    expect(container.querySelector('.svg-host svg')).not.toBeNull();
+  });
+
+  it('shows no replay label for a live drawing', async () => {
+    responder = () => completeResponse({ 'x-doodle-model': 'auto' });
+
+    await submitPrompt();
+
+    expect(container.textContent).not.toContain('Recorded example (replay)');
+    expect(container.querySelector('.replay-reason')).toBeNull();
+  });
+
+  it('plays the bundled recorded example when /api/draw answers 429', async () => {
+    responder = () => new Response('rate limited', { status: 429 });
+
+    await submitPrompt();
+    await waitFor(() => container.textContent!.includes('Complete.'));
+
+    expect(container.textContent).toContain('Recorded example (replay)');
+    expect(container.querySelector('.replay-reason')!.textContent).toContain('429');
+    expect(container.querySelector('.svg-host svg')).not.toBeNull();
+  });
+
+  it('plays the bundled recorded example when /api/draw answers 5xx', async () => {
+    responder = () => new Response('broken', { status: 503 });
+
+    await submitPrompt();
+    await waitFor(() => container.textContent!.includes('Complete.'));
+
+    expect(container.textContent).toContain('Recorded example (replay)');
+    expect(container.querySelector('.replay-reason')!.textContent).toContain(
+      'server error',
+    );
+    expect(container.querySelector('.svg-host svg')).not.toBeNull();
+  });
+
+  it('plays the bundled recorded example when the request cannot connect', async () => {
+    responder = () => {
+      throw new TypeError('Failed to fetch');
+    };
+
+    await submitPrompt();
+    await waitFor(() => container.textContent!.includes('Complete.'));
+
+    expect(container.textContent).toContain('Recorded example (replay)');
+    expect(container.querySelector('.replay-reason')!.textContent).toContain(
+      'could not be reached',
+    );
+    expect(container.querySelector('.svg-host svg')).not.toBeNull();
+  });
+
+  it('shows the error, not a replay, when the request itself is invalid', async () => {
+    responder = () =>
+      new Response(JSON.stringify({ error: 'Input is required.' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    await submitPrompt();
+
+    expect(container.textContent).toContain('Error: Input is required.');
+    expect(container.textContent).not.toContain('Recorded example (replay)');
+    expect(container.querySelector('.svg-host svg')).toBeNull();
+  });
+
+  it('keeps the replay label on the stage until a new drawing replaces it', async () => {
+    responder = () =>
+      completeResponse({
+        'x-doodle-replay': '1',
+        'x-doodle-replay-reason': 'no-key',
+      });
+    await submitPrompt();
+    expect(container.textContent).toContain('Recorded example (replay)');
+
+    // A second request that has not produced a drawing yet: the badge stays.
+    const pending = controlledResponse();
+    responder = () => pending.response;
+    await click('Smirk');
+    await settle();
+    expect(container.textContent).toContain('Recorded example (replay)');
+    expect(container.textContent).toContain('not configured');
+
+    // A live complete drawing replaces the badge.
+    pending.send(HERO_CAT_SVG);
+    pending.close();
+    await waitFor(() => container.textContent!.includes('Complete.'));
+    expect(container.textContent).not.toContain('Recorded example (replay)');
   });
 });

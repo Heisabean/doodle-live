@@ -1,23 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import handler, {
+import {
   ATTEMPTS_HEADER,
   CAT_FRESH_INSTRUCTION,
   CAT_STYLE_SHEET_INSTRUCTION,
   CONTINUATION_INSTRUCTION,
+  DEFAULT_GLOBAL_RATE_LIMIT_MAX,
   DEFAULT_MAX_TOKENS,
   DEFAULT_MODEL,
+  GET,
   HARD_MAX_TOKENS,
   MAX_INPUT_CHARS,
   MAX_PREVIOUS_SVG_CHARS,
   POSES,
   POSE_HEADER,
+  POST,
   RATE_LIMIT_MAX,
+  REPLAY_HEADER,
+  REPLAY_REASON_HEADER,
   choosePose,
+  clientIp,
   mentionsCat,
   resetRateLimit,
   resolvePose,
-} from '../api/draw';
+} from '../src/server/draw';
 import { HERO_CAT_SVG } from '../src/examples/hero-cat';
+
+const handler = POST;
 
 const originalFetch = globalThis.fetch;
 const originalEnv = { ...process.env };
@@ -114,6 +122,7 @@ beforeEach(() => {
   delete process.env.DRAW_FIRST_BYTE_TIMEOUT_MS;
   delete process.env.DRAW_STALL_MS;
   delete process.env.DRAW_MAX_TOTAL_MS;
+  delete process.env.DRAW_GLOBAL_MAX_PER_MIN;
 });
 
 afterEach(() => {
@@ -130,15 +139,16 @@ describe('POST /api/draw', () => {
     expect(CONTINUATION_INSTRUCTION.toLowerCase()).toContain('half-lidded');
   });
 
-  it('returns a generic 500 when the API key is missing', async () => {
+  it('falls back to the labelled replay when the API key is missing', async () => {
     const fetchMock = mockFetch();
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
 
     const response = await handler(makeRequest('a grumpy cat'));
 
-    expect(response.status).toBe(500);
-    const data = (await response.json()) as { error?: string };
-    expect(data.error).toBeTruthy();
-    expect(JSON.stringify(data)).not.toMatch(/fireworks|api[_-]?key/i);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(response.headers.get(REPLAY_REASON_HEADER)).toBe('no-key');
+    await expect(response.text()).resolves.toBe(HERO_CAT_SVG);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -503,8 +513,9 @@ describe('POST /api/draw', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('rate limits after the per-minute allowance', async () => {
+  it('rate limits after the per-minute allowance and replays instead', async () => {
     process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
     const fetchMock = mockFetch();
 
     for (let i = 0; i < RATE_LIMIT_MAX; i += 1) {
@@ -512,12 +523,16 @@ describe('POST /api/draw', () => {
         makeRequest('a grumpy cat', '198.51.100.7'),
       );
       expect(response.status).toBe(200);
+      expect(response.headers.get(REPLAY_HEADER)).toBeNull();
       await response.text();
     }
 
     const blocked = await handler(makeRequest('a grumpy cat', '198.51.100.7'));
 
-    expect(blocked.status).toBe(429);
+    expect(blocked.status).toBe(200);
+    expect(blocked.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(blocked.headers.get(REPLAY_REASON_HEADER)).toBe('rate-limit');
+    await expect(blocked.text()).resolves.toBe(HERO_CAT_SVG);
     expect(fetchMock).toHaveBeenCalledTimes(RATE_LIMIT_MAX);
   });
 
@@ -651,15 +666,19 @@ describe('POST /api/draw', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('returns 502 when both attempts time out before the first event', async () => {
+  it('falls back to the labelled replay when both attempts time out before the first event', async () => {
     process.env.FIREWORKS_API_KEY = 'test-key';
     process.env.DRAW_FIRST_BYTE_TIMEOUT_MS = '15';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
     const fetchMock = vi.fn(async () => hangingStreamResponse());
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const response = await handler(makeRequest('a grumpy cat', '203.0.113.45'));
 
-    expect(response.status).toBe(502);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(response.headers.get(REPLAY_REASON_HEADER)).toBe('first-byte-timeout');
+    await expect(response.text()).resolves.toBe(HERO_CAT_SVG);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -721,7 +740,9 @@ describe('POST /api/draw', () => {
     }
 
     const blocked = await handler(makeRequest('a grumpy cat', ip));
-    expect(blocked.status).toBe(429);
+    expect(blocked.status).toBe(200);
+    expect(blocked.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(blocked.headers.get(REPLAY_REASON_HEADER)).toBe('rate-limit');
     // 10 accepted clicks, one of which made an extra retry request.
     expect(fetchMock).toHaveBeenCalledTimes(RATE_LIMIT_MAX + 1);
   });
@@ -731,5 +752,219 @@ describe('POST /api/draw', () => {
       new Request('http://localhost/api/draw', { method: 'GET' }),
     );
     expect(response.status).toBe(405);
+
+    const getResponse = await GET();
+    expect(getResponse.status).toBe(405);
+  });
+
+  it('falls back to the labelled replay when upstream keeps answering 429', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+    const fetchMock = vi.fn(
+      async () => new Response('slow down', { status: 429 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.60'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(response.headers.get(REPLAY_REASON_HEADER)).toBe('upstream-429');
+    await expect(response.text()).resolves.toBe(HERO_CAT_SVG);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to the labelled replay when upstream keeps answering 5xx', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+    const fetchMock = vi.fn(
+      async () => new Response('broken', { status: 503 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.61'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(response.headers.get(REPLAY_REASON_HEADER)).toBe('upstream-5xx');
+    await expect(response.text()).resolves.toBe(HERO_CAT_SVG);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to the labelled replay without a retry when the key is rejected', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+    for (const status of [401, 402, 403]) {
+      resetRateLimit();
+      const fetchMock = vi.fn(
+        async () => new Response('no', { status }),
+      );
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const response = await handler(
+        makeRequest('a grumpy cat', `203.0.113.${70 + status}`),
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get(REPLAY_HEADER)).toBe('1');
+      expect(response.headers.get(REPLAY_REASON_HEADER)).toBe('key-rejected');
+      await expect(response.text()).resolves.toBe(HERO_CAT_SVG);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('falls back to the labelled replay when the upstream request fails to connect', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.80'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(response.headers.get(REPLAY_REASON_HEADER)).toBe('connect-failed');
+    await expect(response.text()).resolves.toBe(HERO_CAT_SVG);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs only the reason and status of a fallback, never the key', async () => {
+    process.env.FIREWORKS_API_KEY = 'super-secret-test-key';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+    const fetchMock = vi.fn(
+      async () => new Response('down', { status: 502 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handler(makeRequest('a grumpy cat', '203.0.113.81'));
+    await response.text();
+
+    const messages = [
+      ...warn.mock.calls,
+      ...log.mock.calls,
+      ...error.mock.calls,
+    ]
+      .flat()
+      .map(String);
+    expect(messages.length).toBeGreaterThan(0);
+    const joined = messages.join('\n');
+    expect(joined).toContain('upstream-5xx');
+    expect(joined).toContain('502');
+    expect(joined).not.toContain('super-secret-test-key');
+  });
+
+  it('forces the replay when the caller sends x-doodle-replay: 1, even with a key', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+    const fetchMock = mockFetch();
+
+    const request = new Request('http://localhost/api/draw', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-doodle-replay': '1',
+        'x-forwarded-for': '203.0.113.82',
+      },
+      body: JSON.stringify({ input: 'a grumpy cat' }),
+    });
+    const response = await handler(request);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(response.headers.get(REPLAY_REASON_HEADER)).toBe('forced');
+    await expect(response.text()).resolves.toBe(HERO_CAT_SVG);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('still answers 400 for bad input instead of masking it with a replay', async () => {
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+    const fetchMock = mockFetch();
+
+    for (const body of ['{not json', JSON.stringify({ input: '' })]) {
+      const response = await handler(
+        new Request('http://localhost/api/draw', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+        }),
+      );
+      expect(response.status).toBe(400);
+      expect(response.headers.get(REPLAY_HEADER)).toBeNull();
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('caps live calls per instance and replays beyond the cap', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_GLOBAL_MAX_PER_MIN = '2';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+    const fetchMock = mockFetch();
+    expect(DEFAULT_GLOBAL_RATE_LIMIT_MAX).toBe(30);
+
+    for (let i = 0; i < 2; i += 1) {
+      const response = await handler(
+        makeRequest('a grumpy cat', `198.51.100.${100 + i}`),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get(REPLAY_HEADER)).toBeNull();
+      await response.text();
+    }
+
+    const blocked = await handler(makeRequest('a grumpy cat', '198.51.100.200'));
+    expect(blocked.status).toBe(200);
+    expect(blocked.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(blocked.headers.get(REPLAY_REASON_HEADER)).toBe('busy');
+    await expect(blocked.text()).resolves.toBe(HERO_CAT_SVG);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the client IP from the Vercel headers first', () => {
+    const request = new Request('http://localhost/api/draw', {
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '198.51.100.1',
+        'x-real-ip': '198.51.100.2',
+        'x-vercel-forwarded-for': '203.0.113.9, 10.0.0.1',
+      },
+    });
+    expect(clientIp(request)).toBe('203.0.113.9');
+
+    const realIpOnly = new Request('http://localhost/api/draw', {
+      headers: { 'x-forwarded-for': '198.51.100.1', 'x-real-ip': '198.51.100.2' },
+    });
+    expect(clientIp(realIpOnly)).toBe('198.51.100.2');
+    expect(clientIp(new Request('http://localhost/api/draw'))).toBe('unknown');
+  });
+
+  it('uses the Vercel IP for rate limiting over x-forwarded-for', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+    const make = (vercelIp: string) =>
+      new Request('http://localhost/api/draw', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-for': '198.51.100.1',
+          'x-vercel-forwarded-for': vercelIp,
+        },
+        body: JSON.stringify({ input: 'a grumpy cat' }),
+      });
+
+    for (let i = 0; i < RATE_LIMIT_MAX; i += 1) {
+      const response = await handler(make('203.0.113.50'));
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+    const blocked = await handler(make('203.0.113.50'));
+    expect(blocked.headers.get(REPLAY_REASON_HEADER)).toBe('rate-limit');
+    const other = await handler(make('203.0.113.51'));
+    expect(other.headers.get(REPLAY_HEADER)).toBeNull();
+    await other.text();
+    expect(fetchMock).toHaveBeenCalledTimes(RATE_LIMIT_MAX + 1);
   });
 });

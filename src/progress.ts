@@ -10,12 +10,14 @@ export type DrawMeta = {
   attempts: number | null;
   pose: string | null;
   replay: boolean;
+  replayReason: string | null;
 };
 
 export const MODEL_HEADER = 'x-doodle-model';
 export const ATTEMPTS_HEADER = 'x-doodle-attempts';
 export const POSE_HEADER = 'x-doodle-pose';
 export const REPLAY_HEADER = 'x-doodle-replay';
+export const REPLAY_REASON_HEADER = 'x-doodle-replay-reason';
 
 export const STOPPED_EARLY_KEPT = 'Stopped early - kept the last good drawing.';
 export const STOPPED_EARLY_EMPTY = 'Stopped early - no drawing received.';
@@ -59,11 +61,17 @@ export function readDrawMeta(headers: HeaderReader): DrawMeta {
   const model = headers.get(MODEL_HEADER)?.trim() || null;
   const pose = headers.get(POSE_HEADER)?.trim() || null;
 
+  const replay = headers.get(REPLAY_HEADER) === '1';
+  const replayReason = replay
+    ? headers.get(REPLAY_REASON_HEADER)?.trim() || null
+    : null;
+
   return {
     model,
     attempts,
     pose,
-    replay: headers.get(REPLAY_HEADER) === '1',
+    replay,
+    replayReason,
   };
 }
 

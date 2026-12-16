@@ -6,25 +6,21 @@ const SERVER_ENV_KEYS = [
   'FIREWORKS_API_KEY',
   'FIREWORKS_MODEL',
   'DRAW_MAX_TOKENS',
+  'DRAW_GLOBAL_MAX_PER_MIN',
 ] as const;
 
 /**
- * Mounts the Vercel-style `api/draw.ts` handler in the Vite dev server so
- * `npm run dev` works without `vercel dev`. Server-only env vars are read from
- * .env via loadEnv() and copied into process.env; they are never exposed to the
- * client bundle.
+ * Mounts the `src/server/draw.ts` handlers (named POST/GET, same as the built
+ * api/draw.js) in the Vite dev server so `npm run dev` works without
+ * `vercel dev`. Server-only env vars are read from .env via loadEnv() and
+ * copied into process.env; they are never exposed to the client bundle.
  */
 function devApiPlugin(): Plugin {
   return {
     name: 'doodle-live-dev-api',
     apply: 'serve',
     configureServer(server) {
-      server.middlewares.use('/api/draw', async (req, res, next) => {
-        if (req.method !== 'POST') {
-          next();
-          return;
-        }
-
+      server.middlewares.use('/api/draw', async (req, res) => {
         try {
           const chunks: Buffer[] = [];
           for await (const chunk of req) {
@@ -40,14 +36,18 @@ function devApiPlugin(): Plugin {
             headers.set('content-type', 'application/json');
           }
 
+          const method = req.method === 'POST' ? 'POST' : 'GET';
           const request = new Request('http://localhost/api/draw', {
-            method: 'POST',
+            method,
             headers,
-            body: Buffer.concat(chunks),
+            body: method === 'POST' ? Buffer.concat(chunks) : undefined,
           });
 
-          const module = await server.ssrLoadModule('/api/draw.ts');
-          const handler = module.default as (request: Request) => Promise<Response>;
+          const module = await server.ssrLoadModule('/src/server/draw.ts');
+          const handler =
+            method === 'POST'
+              ? (module.POST as (request: Request) => Promise<Response>)
+              : (module.GET as (request: Request) => Promise<Response>);
           const response = await handler(request);
 
           res.statusCode = response.status;

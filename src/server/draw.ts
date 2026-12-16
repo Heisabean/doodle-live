@@ -1,14 +1,20 @@
 /**
  * POST /api/draw — streams a character SVG from Fireworks Chat Completions.
  *
- * Vercel-function style handler using the Web Request/Response API. The same
- * handler is mounted in Vite dev by the plugin in vite.config.ts.
+ * Vercel-function shape: named Web handlers `POST` and `GET`, no default
+ * export. `scripts/build-api.mjs` bundles this file into `api/draw.js`, and
+ * the Vite dev plugin mounts the same handlers in vite.config.ts.
+ *
+ * Any failure before the first byte (no key, rejected key, upstream 429/5xx,
+ * connect failure, first-byte timeout, own rate limit) streams the recorded
+ * example with `x-doodle-replay: 1` and `x-doodle-replay-reason`. Bad input
+ * still answers 400.
  *
  * The API key is read from process.env.FIREWORKS_API_KEY only. It is never
  * logged, echoed, or included in any response.
  */
-import { SYSTEM_PROMPT } from '../src/prompt';
-import { HERO_CAT_SVG } from '../src/examples/hero-cat';
+import { SYSTEM_PROMPT } from '../prompt';
+import { HERO_CAT_SVG } from '../examples/hero-cat';
 
 export const FIREWORKS_CHAT_URL =
   'https://api.fireworks.ai/inference/v1/chat/completions';
@@ -28,9 +34,11 @@ export const MAX_INPUT_CHARS = 200;
 export const MAX_PREVIOUS_SVG_CHARS = 20_000;
 export const RATE_LIMIT_MAX = 10;
 export const RATE_LIMIT_WINDOW_MS = 60_000;
+export const DEFAULT_GLOBAL_RATE_LIMIT_MAX = 30;
 
 /** Replay mode: a recorded example streamed for local testing / judge fallback. */
 export const REPLAY_HEADER = 'x-doodle-replay';
+export const REPLAY_REASON_HEADER = 'x-doodle-replay-reason';
 export const REPLAY_DELAY_MS = 30;
 const REPLAY_MAX_DELAY_MS = 1000;
 
@@ -46,10 +54,6 @@ export const DEFAULT_SLOW_MODELS = 'glm';
 export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 6_000;
 export const DEFAULT_STALL_MS = 5_000;
 export const DEFAULT_MAX_TOTAL_MS = 20_000;
-
-const GENERIC_SERVER_ERROR = 'Server is not configured.';
-const GENERIC_UPSTREAM_ERROR = 'Drawing service is unavailable.';
-const RATE_LIMIT_MESSAGE = 'Too many requests. Try again in a minute.';
 
 /**
  * Appended to the user message when previousSvg is provided, so a follow-up
@@ -202,14 +206,14 @@ export function buildFreshMessages(
 
 type RateBucket = number[];
 const rateBuckets = new Map<string, RateBucket>();
+const GLOBAL_BUCKET_KEY = 'global';
 
 /** Test helper: forget every rate-limit bucket. */
 export function resetRateLimit(): void {
   rateBuckets.clear();
 }
 
-/** Returns true when the caller is under the per-key limit. */
-export function checkRateLimit(key: string, now = Date.now()): boolean {
+function consumeLimit(key: string, max: number, now: number): boolean {
   if (rateBuckets.size > 10_000) rateBuckets.clear();
 
   const windowStart = now - RATE_LIMIT_WINDOW_MS;
@@ -217,7 +221,7 @@ export function checkRateLimit(key: string, now = Date.now()): boolean {
     (timestamp) => timestamp > windowStart,
   );
 
-  if (recent.length >= RATE_LIMIT_MAX) {
+  if (recent.length >= max) {
     rateBuckets.set(key, recent);
     return false;
   }
@@ -225,6 +229,22 @@ export function checkRateLimit(key: string, now = Date.now()): boolean {
   recent.push(now);
   rateBuckets.set(key, recent);
   return true;
+}
+
+/** Returns true when the caller is under the per-key limit. */
+export function checkRateLimit(key: string, now = Date.now()): boolean {
+  return consumeLimit(key, RATE_LIMIT_MAX, now);
+}
+
+/** Per-instance cap across all callers; DRAW_GLOBAL_MAX_PER_MIN overrides 30. */
+export function getGlobalRateLimitMax(): number {
+  const raw = Number(process.env.DRAW_GLOBAL_MAX_PER_MIN);
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_GLOBAL_RATE_LIMIT_MAX;
+  return Math.max(1, Math.floor(raw));
+}
+
+export function checkGlobalRateLimit(now = Date.now()): boolean {
+  return consumeLimit(GLOBAL_BUCKET_KEY, getGlobalRateLimitMax(), now);
 }
 
 export function getModel(): string {
@@ -288,14 +308,12 @@ export function getMaxTotalMs(): number {
 }
 
 /**
- * Replay is explicit: DRAW_REPLAY=1 always replays. Otherwise it is only a
- * fallback when no API key is configured and the caller opts in with the
- * `x-doodle-replay: 1` header. A configured key keeps live mode the default.
+ * Replay is explicit: DRAW_REPLAY=1 always replays, and the caller can force
+ * it with `x-doodle-replay: 1` even when a key is configured.
  */
 export function shouldReplay(request: Request): boolean {
   if (process.env.DRAW_REPLAY === '1') return true;
-  const hasKey = Boolean(process.env.FIREWORKS_API_KEY);
-  return !hasKey && request.headers.get(REPLAY_HEADER) === '1';
+  return request.headers.get(REPLAY_HEADER) === '1';
 }
 
 /** Delay between replay chunks; DRAW_REPLAY_DELAY_MS=0 makes tests instant. */
@@ -310,13 +328,19 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
+ * Log a fallback with only the reason and upstream status. Never log the key,
+ * the prompt or the request body.
+ */
+function logFallback(reason: string, status: number): void {
+  console.warn(`[draw] fallback replay reason=${reason} status=${status}`);
+}
+
+/**
  * Stream the recorded example one line (one complete element) at a time, so
  * the outline/head arrives first just like a live model stream.
  */
-function replayResponse(request: Request): Response {
-  const chunks = HERO_CAT_SVG.split(/(?<=\n)/).filter(
-    (chunk) => chunk.length > 0,
-  );
+function replayResponse(request: Request, reason: string): Response {
+  const chunks = HERO_CAT_SVG.match(/[^\n]*\n|[^\n]+$/g) ?? [HERO_CAT_SVG];
   const delay = getReplayDelay();
   const encoder = new TextEncoder();
 
@@ -347,6 +371,7 @@ function replayResponse(request: Request): Response {
       'cache-control': 'no-store',
       'x-accel-buffering': 'no',
       [REPLAY_HEADER]: '1',
+      [REPLAY_REASON_HEADER]: reason,
     },
   });
 }
@@ -361,13 +386,19 @@ function jsonResponse(status: number, payload: Record<string, unknown>): Respons
   });
 }
 
-function clientIp(request: Request): string {
-  const forwarded = request.headers.get('x-forwarded-for');
-  if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
+function firstIp(value: string | null): string | null {
+  if (!value) return null;
+  const first = value.split(',')[0]?.trim();
+  return first ? first : null;
+}
+
+/** Client IP: Vercel's own headers first, then the generic proxy headers. */
+export function clientIp(request: Request): string {
+  for (const name of ['x-vercel-forwarded-for', 'x-real-ip', 'x-forwarded-for']) {
+    const ip = firstIp(request.headers.get(name));
+    if (ip) return ip;
   }
-  return request.headers.get('x-real-ip')?.trim() || 'unknown';
+  return 'unknown';
 }
 
 function readInput(payload: unknown): string {
@@ -539,15 +570,9 @@ function readWithTimeout(
   });
 }
 
-export default async function handler(request: Request): Promise<Response> {
+export async function POST(request: Request): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse(405, { error: 'Method not allowed.' });
-  }
-
-  const apiKey = process.env.FIREWORKS_API_KEY;
-  const replay = shouldReplay(request);
-  if (!replay && !apiKey) {
-    return jsonResponse(500, { error: GENERIC_SERVER_ERROR });
   }
 
   let payload: unknown;
@@ -585,12 +610,27 @@ export default async function handler(request: Request): Promise<Response> {
     pose = resolved.pose;
   }
 
-  if (replay) {
-    return replayResponse(request);
+  const fallback = (reason: string, status = 0): Response => {
+    logFallback(reason, status);
+    return replayResponse(request, reason);
+  };
+
+  if (shouldReplay(request)) {
+    return fallback('forced');
   }
 
+  const apiKey = process.env.FIREWORKS_API_KEY;
+  if (!apiKey) {
+    return fallback('no-key');
+  }
+
+  // Per-instance limits. The full-instance cap is checked first so a "busy"
+  // replay never spends the caller's own per-IP allowance.
+  if (!checkGlobalRateLimit()) {
+    return fallback('busy');
+  }
   if (!checkRateLimit(clientIp(request))) {
-    return jsonResponse(429, { error: RATE_LIMIT_MESSAGE });
+    return fallback('rate-limit');
   }
 
   const model = getModel();
@@ -645,18 +685,26 @@ export default async function handler(request: Request): Promise<Response> {
       });
     } catch {
       request.signal.removeEventListener('abort', onRequestAbort);
-      if (request.signal.aborted) {
-        return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
-      }
+      if (request.signal.aborted) return fallback('connect-failed');
       if (attempts === 1 && Date.now() < deadline) continue;
-      return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+      return fallback('connect-failed');
     }
 
     if (!upstream.ok || !upstream.body) {
       request.signal.removeEventListener('abort', onRequestAbort);
-      const retryable = upstream.status === 429 || upstream.status >= 500;
-      if (attempts === 1 && retryable && Date.now() < deadline) continue;
-      return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+      const status = upstream.status;
+      if (status === 401 || status === 402 || status === 403) {
+        return fallback('key-rejected', status);
+      }
+      if (status === 429) {
+        if (attempts === 1 && Date.now() < deadline) continue;
+        return fallback('upstream-429', status);
+      }
+      if (status >= 500) {
+        if (attempts === 1 && Date.now() < deadline) continue;
+        return fallback('upstream-5xx', status);
+      }
+      return fallback('upstream-error', status);
     }
 
     let servedModel = modelFromUpstreamHeaders(upstream.headers);
@@ -670,7 +718,7 @@ export default async function handler(request: Request): Promise<Response> {
       }
       request.signal.removeEventListener('abort', onRequestAbort);
       if (Date.now() < deadline) continue;
-      return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+      return fallback('slow-model', upstream.status);
     }
 
     const extractor = createDeltaExtractor((value) => {
@@ -726,11 +774,11 @@ export default async function handler(request: Request): Promise<Response> {
         // Already cancelled.
       }
       request.signal.removeEventListener('abort', onRequestAbort);
-      if (request.signal.aborted) {
-        return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
-      }
+      if (request.signal.aborted) return fallback('connect-failed');
       if (attempts === 1 && Date.now() < deadline) continue;
-      return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+      if (timedOut) return fallback('first-byte-timeout', upstream.status);
+      if (reroll) return fallback('slow-model', upstream.status);
+      return fallback('upstream-error', upstream.status);
     }
 
     const attemptsUsed = attempts;
@@ -840,5 +888,10 @@ export default async function handler(request: Request): Promise<Response> {
     return new Response(stream, { status: 200, headers });
   }
 
-  return jsonResponse(502, { error: GENERIC_UPSTREAM_ERROR });
+  return fallback('upstream-error');
+}
+
+/** GET /api/draw is not supported. */
+export async function GET(): Promise<Response> {
+  return jsonResponse(405, { error: 'Method not allowed.' });
 }
