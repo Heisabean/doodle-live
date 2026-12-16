@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ATTEMPTS_HEADER,
@@ -13,16 +14,29 @@ import {
   MAX_PREVIOUS_SVG_CHARS,
   POSES,
   POSE_HEADER,
+  POSE_SKETCH_INSTRUCTION,
   POST,
   RATE_LIMIT_MAX,
   REPLAY_HEADER,
   REPLAY_REASON_HEADER,
+  buildFollowUpInstruction,
+  buildFreshMessages,
   choosePose,
   clientIp,
   mentionsCat,
+  poseSketchEnabled,
   resetRateLimit,
   resolvePose,
 } from '../src/server/draw';
+import {
+  EXPRESSIONS,
+  applyExpression,
+  buildPoseSketch,
+  expressionElements,
+  findFace,
+  readExpression,
+  recipeFor,
+} from '../src/server/rig';
 import { HERO_CAT_SVG } from '../src/examples/hero-cat';
 
 const handler = POST;
@@ -123,6 +137,7 @@ beforeEach(() => {
   delete process.env.DRAW_STALL_MS;
   delete process.env.DRAW_MAX_TOTAL_MS;
   delete process.env.DRAW_GLOBAL_MAX_PER_MIN;
+  delete process.env.DRAW_POSE_SKETCH;
 });
 
 afterEach(() => {
@@ -132,11 +147,188 @@ afterEach(() => {
 });
 
 describe('POST /api/draw', () => {
-  it('continuation instruction limits the edit to eyes and mouth', () => {
+  it('continuation rules limit the edit to eyes and mouth', () => {
     expect(CONTINUATION_INSTRUCTION).toContain('id="eyes"');
     expect(CONTINUATION_INSTRUCTION).toContain('id="mouth"');
-    expect(CONTINUATION_INSTRUCTION.toLowerCase()).toContain('smirk');
-    expect(CONTINUATION_INSTRUCTION.toLowerCase()).toContain('half-lidded');
+    expect(CONTINUATION_INSTRUCTION).toContain('id="body"');
+    expect(CONTINUATION_INSTRUCTION).toContain('id="limbs"');
+    expect(CONTINUATION_INSTRUCTION).toContain('id="head"');
+    expect(CONTINUATION_INSTRUCTION.toLowerCase()).toContain('identical');
+    // The recipe for the pressed expression is added per request.
+    const instruction = buildFollowUpInstruction(
+      'same cat, now smirking',
+      HERO_CAT_SVG,
+    );
+    expect(instruction).toContain(CONTINUATION_INSTRUCTION);
+    expect(instruction.toLowerCase()).toContain('smirk');
+    expect(instruction.toLowerCase()).toContain('half-lidded');
+  });
+
+  it('spells out the requested expression and places it on the previous face', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const fetchMock = mockFetch();
+
+    const response = await handler(
+      makeRequest('same cat, now grumpy', '203.0.113.91', {
+        previousSvg: HERO_CAT_SVG,
+      }),
+    );
+    await response.text();
+
+    const instruction = upstreamBody(fetchMock).messages[2]?.content ?? '';
+    const face = findFace(HERO_CAT_SVG);
+    expect(face).not.toBeNull();
+    const expected = expressionElements('grumpy', face!.transform);
+    for (const element of [...expected.eyes, ...expected.mouth]) {
+      expect(instruction).toContain(element);
+    }
+    // The recipe is placed on the previous face, not left in canonical coords.
+    expect(instruction).not.toContain(recipeFor('grumpy').eyes[0]!);
+    // Only the requested expression's recipe is sent.
+    for (const other of EXPRESSIONS.filter((key) => key !== 'grumpy')) {
+      for (const element of [
+        ...recipeFor(other).eyes,
+        ...recipeFor(other).mouth,
+      ]) {
+        expect(instruction).not.toContain(element);
+      }
+    }
+    expect(instruction).not.toContain(recipeFor('smirk').mouth[0]!);
+    expect(instruction.toLowerCase()).not.toContain('half-lidded');
+
+    // On a pose sketch, the recipe follows that sketch's own face frame.
+    const sketchWithFace = applyExpression(
+      buildPoseSketch('leaning', 'grumpy', () => 0.5),
+      'smirk',
+    )!;
+    const sketchInstruction = buildFollowUpInstruction(
+      'same cat, now smirking',
+      sketchWithFace,
+    );
+    const sketchFace = findFace(sketchWithFace)!;
+    const placed = expressionElements('smirk', sketchFace.transform);
+    for (const element of [...placed.eyes, ...placed.mouth]) {
+      expect(sketchInstruction).toContain(element);
+    }
+  });
+
+  it('model-check uses the same follow-up instruction instead of a copy', () => {
+    const source = readFileSync(
+      new URL('../scripts/model-check.mjs', import.meta.url),
+      'utf8',
+    );
+    expect(source).toContain('buildFollowUpInstruction');
+    expect(source).toContain('src/server/draw.ts');
+    expect(source).not.toContain('const CONTINUATION_INSTRUCTION');
+    expect(source).not.toContain('For a smirk: one asymmetric mouth curve');
+  });
+
+  it('draws the default grumpy face unless the request names another expression', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const fetchMock = mockFetch();
+
+    const response = await handler(
+      makeRequest('a cat in a raincoat', '203.0.113.92', { pose: 'sitting' }),
+    );
+    await response.text();
+    const user = upstreamBody(fetchMock).messages[1]?.content ?? '';
+    const grumpySketch = buildPoseSketch('sitting', 'grumpy', () => 0.5);
+    expect(user).toContain(grumpySketch);
+    const face = findFace(grumpySketch)!;
+    for (const element of expressionElements('grumpy', face.transform).mouth) {
+      expect(user).toContain(element);
+    }
+    expect(readExpression('a cat in a raincoat')).toBeNull();
+
+    resetRateLimit();
+    const happyFetch = mockFetch();
+    const happy = await handler(
+      makeRequest('a happy cat in a raincoat', '203.0.113.93', {
+        pose: 'sitting',
+      }),
+    );
+    await happy.text();
+    const happyUser = upstreamBody(happyFetch).messages[1]?.content ?? '';
+    const happySketch = buildPoseSketch('sitting', 'happy', () => 0.5);
+    expect(happyUser).toContain(happySketch);
+    expect(happyUser).not.toContain(grumpySketch);
+    randomSpy.mockRestore();
+  });
+
+  it('jitters the pose sketch per draw, repeatably for one random source', () => {
+    const seeded = (seed: number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+    const first = buildPoseSketch('walking', 'grumpy', seeded(42));
+    const second = buildPoseSketch('walking', 'grumpy', seeded(42));
+    const other = buildPoseSketch('walking', 'grumpy', seeded(43));
+    expect(first).toBe(second);
+    expect(first).not.toBe(other);
+    expect(first).not.toBe(buildPoseSketch('walking', 'grumpy', () => 0.5));
+
+    const messagesA = buildFreshMessages('a grumpy cat', POSES[2], 'grumpy', seeded(7));
+    const messagesB = buildFreshMessages('a grumpy cat', POSES[2], 'grumpy', seeded(7));
+    const messagesC = buildFreshMessages('a grumpy cat', POSES[2], 'grumpy', seeded(8));
+    expect(messagesA[1]?.content).toBe(messagesB[1]?.content);
+    expect(messagesA[1]?.content).not.toBe(messagesC[1]?.content);
+  });
+
+  it('switches back to the hero style sheet with DRAW_POSE_SKETCH=0', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_POSE_SKETCH = '0';
+    expect(poseSketchEnabled()).toBe(false);
+    const fetchMock = mockFetch();
+
+    const response = await handler(
+      makeRequest('a grumpy cat in a raincoat', '203.0.113.94', { pose: 2 }),
+    );
+    await response.text();
+
+    const body = upstreamBody(fetchMock);
+    const user = body.messages[1]?.content ?? '';
+    expect(user).toContain(CAT_STYLE_SHEET_INSTRUCTION);
+    expect(user).toContain(HERO_CAT_SVG);
+    expect(user).not.toContain(POSE_SKETCH_INSTRUCTION);
+    expect(user).toContain(CAT_FRESH_INSTRUCTION);
+    expect(response.headers.get(POSE_HEADER)).toBe(POSES[2]!.key);
+  });
+
+  it('leads a fresh cat prompt with a pose sketch for the chosen pose', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    expect(poseSketchEnabled()).toBe(true);
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const fetchMock = mockFetch();
+
+    const response = await handler(
+      makeRequest('a grumpy cat in a raincoat', '203.0.113.95', {
+        pose: 'sitting',
+      }),
+    );
+    await response.text();
+
+    const user = upstreamBody(fetchMock).messages[1]?.content ?? '';
+    const expectedSketch = buildPoseSketch('sitting', 'grumpy', () => 0.5);
+    expect(user.startsWith(POSE_SKETCH_INSTRUCTION)).toBe(true);
+    expect(user.indexOf(expectedSketch)).toBeGreaterThan(
+      POSE_SKETCH_INSTRUCTION.length,
+    );
+    expect(user.indexOf(expectedSketch)).toBeLessThan(
+      user.indexOf('a grumpy cat in a raincoat'),
+    );
+    expect(user).toContain('Pose and composition: sitting on the ground');
+    expect(user).toContain(CAT_FRESH_INSTRUCTION);
+    expect(user).not.toContain(CAT_STYLE_SHEET_INSTRUCTION);
+    expect(user).not.toContain(HERO_CAT_SVG);
+    expect(response.headers.get(POSE_HEADER)).toBe('sitting');
+    randomSpy.mockRestore();
   });
 
   it('falls back to the labelled replay when the API key is missing', async () => {
@@ -276,6 +468,7 @@ describe('POST /api/draw', () => {
 
   it('sends a fresh cat prompt with the reference only as a labelled style sheet', async () => {
     process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_POSE_SKETCH = '0';
     const fetchMock = mockFetch();
 
     const response = await handler(
@@ -310,6 +503,7 @@ describe('POST /api/draw', () => {
 
   it('sends Korean 고양이 prompts through the pose director too', async () => {
     process.env.FIREWORKS_API_KEY = 'test-key';
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const fetchMock = mockFetch();
 
     const response = await handler(
@@ -325,12 +519,14 @@ describe('POST /api/draw', () => {
       'user',
     ]);
     const user = body.messages[1]?.content ?? '';
-    expect(user).toContain(HERO_CAT_SVG);
-    expect(user).toContain(CAT_STYLE_SHEET_INSTRUCTION);
+    expect(user).toContain(POSE_SKETCH_INSTRUCTION);
+    expect(user).toContain(buildPoseSketch('umbrella', 'grumpy', () => 0.5));
+    expect(user).not.toContain(HERO_CAT_SVG);
     expect(user).toContain('holding a small umbrella over the head');
     expect(response.headers.get(POSE_HEADER)).toBe('umbrella');
     expect(mentionsCat('CAT')).toBe(true);
     expect(mentionsCat('a dog')).toBe(false);
+    randomSpy.mockRestore();
   });
 
   it('picks a pose at random when the request does not override it', async () => {

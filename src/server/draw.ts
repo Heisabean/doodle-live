@@ -15,6 +15,14 @@
  */
 import { SYSTEM_PROMPT } from '../prompt';
 import { HERO_CAT_SVG } from '../examples/hero-cat';
+import {
+  buildPoseSketch,
+  expressionElements,
+  findFace,
+  readExpression,
+  recipeFor,
+  type ExpressionKey,
+} from './rig';
 
 export const FIREWORKS_CHAT_URL =
   'https://api.fireworks.ai/inference/v1/chat/completions';
@@ -56,24 +64,37 @@ export const DEFAULT_STALL_MS = 5_000;
 export const DEFAULT_MAX_TOTAL_MS = 20_000;
 
 /**
- * Appended to the user message when previousSvg is provided, so a follow-up
- * keeps the same character instead of drawing a new one. Expression edits
- * touch only #eyes/#mouth; motion edits touch only #body/#limbs and keep the
- * face groups identical.
+ * Base continuation rules appended to a follow-up user message. Expression
+ * follow-ups replace only #eyes/#mouth; motion follow-ups replace only
+ * #body/#limbs. Expression recipes are added per request by
+ * buildFollowUpInstruction so only the pressed expression is sent.
  */
 export const CONTINUATION_INSTRUCTION =
-  'This is a follow-up to your previous drawing. Copy the previous SVG and keep the exact same character identity, palette, element count and element order. Expression follow-ups (smirk, angry, happy, surprised, grumpy frown) change ONLY the elements inside <g id="eyes"> and <g id="mouth">; brows live in <g id="eyes">. Motion follow-ups (waving, walking, jumping, holding an umbrella) change ONLY the elements inside <g id="body"> and <g id="limbs"> and keep <g id="head">, <g id="eyes"> and <g id="mouth"> identical. For a smirk: one asymmetric mouth curve with the left end flat or slightly down and the right end pulled sharply up past the cheek with a small cheek-crease tick, half-lidded eyes with a heavy straight upper-lid line and pupils pushed to one side, and one brow arched noticeably higher than the other; no symmetric curves. Do not redraw, reorder or add anything else. Return the complete updated SVG.';
+  'This is a follow-up to your previous drawing. Copy the previous SVG and keep the exact same character identity, palette, element count and element order. Expression follow-ups (smirk, angry, happy, surprised, grumpy frown) change ONLY the elements inside <g id="eyes"> and <g id="mouth">; brows live in <g id="eyes">. Motion follow-ups (waving, walking, jumping, holding an umbrella) change ONLY the elements inside <g id="body"> and <g id="limbs"> and keep <g id="head">, <g id="eyes"> and <g id="mouth"> identical. Do not redraw, reorder or add anything else. Return the complete updated SVG.';
 
 /**
  * Fresh cat prompts get the hero SVG only as a labelled STYLE / CHARACTER
  * FAMILY sheet in a user message — never as an assistant turn to continue.
+ * Used when DRAW_POSE_SKETCH=0 switches back to the Dec 16 style-sheet prompt.
  */
 export const CAT_STYLE_SHEET_INSTRUCTION =
   'Here is the canonical hero character as a STYLE / CHARACTER-FAMILY sheet only. Use it for the design language and palette only: do not copy its pose, proportions or coordinates.';
 
+/** Fresh cat prompts lead with a per-pose sketch built in src/server/rig.ts. */
+export const POSE_SKETCH_INSTRUCTION =
+  'Here is a pose sketch of the character, drawn as a composition guide. Redraw this exact pose in the hand-drawn sketch style: keep the head position and tilt, the body and limb layout, the props and the expression on its face, and turn the clean lines into wobbling pencil-and-ink strokes with overshoots, a thin pencil pass and short hatch marks. Keep the same character-family palette and design.';
+
 /** Appended to a fresh cat prompt after the pose/composition directive. */
 export const CAT_FRESH_INSTRUCTION =
-  'Draw this cat as a fresh original composition with a different head tilt and different body proportions, keeping the same character-family design language and the same face design. Default expression may be grumpy or sneering, but the request text wins if it asks for another expression.';
+  'Draw this cat as a fresh original composition that follows the pose sketch: keep its head tilt and body proportions, and the same character-family design language and the same face design. The expression on the sketch is the requested one; the request text wins if it asks for another expression.';
+
+/** True unless DRAW_POSE_SKETCH=0 switches back to the Dec 16 style sheet. */
+export function poseSketchEnabled(): boolean {
+  return process.env.DRAW_POSE_SKETCH !== '0';
+}
+
+/** Default expression for a fresh cat draw when the request names none. */
+export const DEFAULT_CAT_EXPRESSION: ExpressionKey = 'grumpy';
 
 /** Pose + composition directives chosen at random for each fresh cat draw. */
 export type Pose = { readonly key: string; readonly directive: string };
@@ -175,13 +196,16 @@ export function mentionsCat(input: string): boolean {
 }
 
 /**
- * Fresh (no previousSvg) cat prompts get a style sheet in a user message and
- * a random pose directive; every other prompt keeps the plain two-message
- * shape with no reference and no pose director.
+ * Fresh (no previousSvg) cat prompts lead with a per-pose sketch (or the
+ * Dec 16 style sheet when DRAW_POSE_SKETCH=0) and a random pose directive;
+ * every other prompt keeps the plain two-message shape with no reference and
+ * no pose director.
  */
 export function buildFreshMessages(
   input: string,
   pose: Pose | null = null,
+  expression?: ExpressionKey,
+  random: () => number = Math.random,
 ): Array<{ role: string; content: string }> {
   if (!mentionsCat(input)) {
     return [
@@ -190,18 +214,50 @@ export function buildFreshMessages(
     ];
   }
   const chosen = pose ?? choosePose();
+  const resolvedExpression =
+    expression ?? readExpression(input) ?? DEFAULT_CAT_EXPRESSION;
+  const reference = poseSketchEnabled()
+    ? `${POSE_SKETCH_INSTRUCTION}\n\n${buildPoseSketch(chosen.key, resolvedExpression, random)}`
+    : `${CAT_STYLE_SHEET_INSTRUCTION}\n\n${HERO_CAT_SVG}`;
   return [
     { role: 'system', content: SYSTEM_PROMPT },
     {
       role: 'user',
       content: [
-        `${CAT_STYLE_SHEET_INSTRUCTION}\n\n${HERO_CAT_SVG}`,
+        reference,
         input,
         `Pose and composition: ${chosen.directive}.`,
         CAT_FRESH_INSTRUCTION,
       ].join('\n\n'),
     },
   ];
+}
+
+/**
+ * Build the follow-up instruction for one request. When the request names an
+ * expression, only that expression's recipe is spelled out, with its eyes and
+ * mouth elements already placed on the previous drawing's face.
+ */
+export function buildFollowUpInstruction(
+  input: string,
+  previousSvg: string,
+): string {
+  const expression = readExpression(input);
+  if (!expression) return CONTINUATION_INSTRUCTION;
+  const recipe = recipeFor(expression);
+  const face = findFace(previousSvg);
+  const elements = expressionElements(expression, face?.transform);
+  const placement = face
+    ? "These coordinates are already placed on the previous drawing's face; do not move them."
+    : 'Place these elements on the face at the same relative position.';
+  return [
+    CONTINUATION_INSTRUCTION,
+    `Requested expression: ${recipe.label} - ${recipe.description}. Replace ONLY the contents of <g id="eyes"> with exactly these elements:`,
+    ...elements.eyes,
+    'Replace ONLY the contents of <g id="mouth"> with exactly these elements:',
+    ...elements.mouth,
+    `${placement} Do not change any other element.`,
+  ].join('\n');
 }
 
 type RateBucket = number[];
@@ -644,7 +700,7 @@ export async function POST(request: Request): Promise<Response> {
           { role: 'assistant', content: previousSvg },
           {
             role: 'user',
-            content: `${input}\n\n${CONTINUATION_INSTRUCTION}`,
+            content: `${input}\n\n${buildFollowUpInstruction(input, previousSvg)}`,
           },
         ]
       : buildFreshMessages(input, pose);

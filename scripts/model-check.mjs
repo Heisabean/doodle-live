@@ -29,6 +29,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
 
 const API_URL = 'https://api.fireworks.ai/inference/v1/chat/completions';
 const DEFAULT_MODEL = 'auto';
@@ -61,11 +62,6 @@ const PROMPTS = [
 
 const HERO_PROMPT = PROMPTS[0];
 const FOLLOW_UP_PROMPT = 'same cat, now smirking';
-
-// Mirrors CONTINUATION_INSTRUCTION in api/draw.ts; duplicated because this
-// script stays plain JavaScript with no build step.
-const CONTINUATION_INSTRUCTION =
-  'This is a follow-up to your previous drawing. Copy the previous SVG and keep the exact same character identity, palette, element count and element order. Expression follow-ups (smirk, angry, happy, surprised, grumpy frown) change ONLY the elements inside <g id="eyes"> and <g id="mouth">; brows live in <g id="eyes">. Motion follow-ups (waving, walking, jumping, holding an umbrella) change ONLY the elements inside <g id="body"> and <g id="limbs"> and keep <g id="head">, <g id="eyes"> and <g id="mouth"> identical. For a smirk: one asymmetric mouth curve with the left end flat or slightly down and the right end pulled sharply up past the cheek with a small cheek-crease tick, half-lidded eyes with a heavy straight upper-lid line and pupils pushed to one side, and one brow arched noticeably higher than the other; no symmetric curves. Do not redraw, reorder or add anything else. Return the complete updated SVG.';
 
 const GROUP_IDS = ['head', 'body', 'eyes', 'mouth', 'limbs'];
 const SHAPE_RE = /<(path|circle|ellipse|rect|polygon|polyline|line)\b/gi;
@@ -381,7 +377,9 @@ async function runPrompt(model, prompt, systemPrompt, options = {}) {
   if (previousSvg) messages.push({ role: 'assistant', content: previousSvg });
   messages.push({
     role: 'user',
-    content: previousSvg ? `${prompt}\n\n${CONTINUATION_INSTRUCTION}` : prompt,
+    content: previousSvg
+      ? `${prompt}\n\n${options.followUpInstruction(prompt, previousSvg)}`
+      : prompt,
   });
 
   const started = performance.now();
@@ -607,6 +605,29 @@ function printTable(results) {
 }
 
 async function main() {
+  // Load the app's own follow-up instruction builder from the TypeScript
+  // source instead of keeping a copy in this script.
+  const viteServer = await createServer({
+    root,
+    configFile: false,
+    logLevel: 'error',
+    appType: 'custom',
+    server: { middlewareMode: true },
+  });
+  let buildFollowUpInstruction;
+  try {
+    const drawModule = await viteServer.ssrLoadModule('/src/server/draw.ts');
+    buildFollowUpInstruction = drawModule.buildFollowUpInstruction;
+    if (typeof buildFollowUpInstruction !== 'function') {
+      throw new Error('src/server/draw.ts does not export buildFollowUpInstruction');
+    }
+    await runChecks(buildFollowUpInstruction);
+  } finally {
+    await viteServer.close();
+  }
+}
+
+async function runChecks(followUpInstruction) {
   const systemPrompt = (
     await readFile(join(root, 'prompts', 'system.md'), 'utf8')
   ).trim();
@@ -634,6 +655,7 @@ async function main() {
       if (!heroRun.svg) return;
       const follow = await runPrompt(model, FOLLOW_UP_PROMPT, systemPrompt, {
         previousSvg: heroRun.svg,
+        followUpInstruction,
       });
       await saveRun(follow, `${fileBase}-follow-up`);
     };
