@@ -306,3 +306,14 @@ Nexus usage (`nexus claude usage`): Session 7 used 18 calls on deepseek-v4p1-fla
 - Page `src/drawStream.ts`: added `no-drawing` replay reason and sentence. Rebuilt `api/draw.js`.
 - Tests: 269 passed (19 files; +21 new). New `tests/previous.test.ts` and `tests/review-fixes.test.ts`; added an interrupted follow-up test in `tests/app.test.ts`; updated follow-up text expectations in `tests/draw-request.test.ts`, `tests/app.test.ts` and canonical `previousSvg` expectations in `tests/api-draw.test.ts`. `npm run build` and `npm run check:api` pass.
 - Live Fireworks calls: 0.
+
+## 2026-12-16 — Nexus rebuild session 5: Smirk/Grumpy in replay mode
+
+- Added shared `src/server/replayDrawing.ts` (browser-safe, bundled into the page and the function): `buildReplayDrawing(body)` returns the recorded hero example for a fresh request, or for an expression follow-up (Smirk/Grumpy, English or Korean) the caller's previous drawing with the stored recipe placed on its face via `applyExpression` (only `#eyes` and `#mouth` change). Accepts browser-serialized SVG. When no face can be found (or the request names no expression) it returns the recorded example with `face: null`.
+- Server `src/server/draw.ts`: every replay (forced, no-key, key-rejected, rate limit, upstream failures) now streams the shared replay drawing. Expression follow-ups stream the previous drawing with the stored recipe and carry `x-doodle-replay-face: <expression>`; fresh requests and face-less drawings carry no face header.
+- Page `src/drawStream.ts`: `openDrawStream` fallbacks (network, 429, 5xx) build the same replay drawing from the request body, stream it with `x-doodle-replay-face` when a face was placed, and expose `replayFace`. `createRecordedResponse` accepts a custom `svg`/`face`. Added `replayFollowUpSentence` ("The live edit could not be made, so the stored <face> face was placed on your drawing instead." / "...so your drawing was kept as it is.").
+- `src/progress.ts`: `DrawMeta` gains `replayFace`, read from `x-doodle-replay-face` only when `x-doodle-replay: 1`.
+- `src/App.tsx`: a follow-up replay with a stored face shows the previous drawing with that face and the "Replay (stored face)" badge plus the follow-up sentence. A follow-up replay with no face keeps the visitor's drawing (cancels the recorded stream, leaves the stage and labels as they were, and says the drawing was kept plus why).
+- Rebuilt `api/draw.js`.
+- Tests: 284 passed (20 files; +15 new: new `tests/replay-face.test.ts` with 11 tests, 3 server replay-face tests in `tests/review-fixes.test.ts`, 3 App follow-up replay tests in `tests/app.test.ts`; updated `tests/progress.test.ts` for `replayFace`). `npm run build` and `npm run check:api` pass.
+- Live Fireworks calls: 0.

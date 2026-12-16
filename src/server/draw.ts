@@ -17,6 +17,11 @@ import { SYSTEM_PROMPT } from '../prompt';
 import { HERO_CAT_SVG } from '../examples/hero-cat';
 import { canonicalizeDrawing } from './previous';
 import {
+  buildReplayDrawing,
+  REPLAY_FACE_HEADER,
+  type ReplayDrawing,
+} from './replayDrawing';
+import {
   buildPoseSketch,
   expressionElements,
   findFace,
@@ -48,6 +53,7 @@ export const DEFAULT_GLOBAL_RATE_LIMIT_MAX = 30;
 /** Replay mode: a recorded example streamed for local testing / judge fallback. */
 export const REPLAY_HEADER = 'x-doodle-replay';
 export const REPLAY_REASON_HEADER = 'x-doodle-replay-reason';
+export { REPLAY_FACE_HEADER };
 export const REPLAY_DELAY_MS = 30;
 const REPLAY_MAX_DELAY_MS = 1000;
 
@@ -393,11 +399,18 @@ function logFallback(reason: string, status: number): void {
 }
 
 /**
- * Stream the recorded example one line (one complete element) at a time, so
- * the outline/head arrives first just like a live model stream.
+ * Stream a replay drawing one line (one complete element) at a time, so the
+ * outline/head arrives first just like a live model stream. Expression
+ * follow-ups stream the caller's previous drawing with the stored recipe on
+ * its face and carry `x-doodle-replay-face`.
  */
-function replayResponse(request: Request, reason: string): Response {
-  const chunks = HERO_CAT_SVG.match(/[^\n]*\n|[^\n]+$/g) ?? [HERO_CAT_SVG];
+function replayResponse(
+  request: Request,
+  reason: string,
+  drawing: ReplayDrawing = { svg: HERO_CAT_SVG, face: null },
+): Response {
+  const source = drawing.svg;
+  const chunks = source.match(/[^\n]*\n|[^\n]+$/g) ?? [source];
   const delay = getReplayDelay();
   const encoder = new TextEncoder();
 
@@ -421,16 +434,16 @@ function replayResponse(request: Request, reason: string): Response {
     },
   });
 
-  return new Response(stream, {
-    status: 200,
-    headers: {
-      'content-type': 'text/plain; charset=utf-8',
-      'cache-control': 'no-store',
-      'x-accel-buffering': 'no',
-      [REPLAY_HEADER]: '1',
-      [REPLAY_REASON_HEADER]: reason,
-    },
-  });
+  const headers: Record<string, string> = {
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-accel-buffering': 'no',
+    [REPLAY_HEADER]: '1',
+    [REPLAY_REASON_HEADER]: reason,
+  };
+  if (drawing.face) headers[REPLAY_FACE_HEADER] = drawing.face;
+
+  return new Response(stream, { status: 200, headers });
 }
 
 function jsonResponse(status: number, payload: Record<string, unknown>): Response {
@@ -677,7 +690,8 @@ export async function POST(request: Request): Promise<Response> {
 
   const fallback = (reason: string, status = 0): Response => {
     logFallback(reason, status);
-    return replayResponse(request, reason);
+    const drawing = buildReplayDrawing({ input, previousSvg });
+    return replayResponse(request, reason, drawing);
   };
 
   if (shouldReplay(request)) {

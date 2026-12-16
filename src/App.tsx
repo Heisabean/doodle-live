@@ -24,7 +24,11 @@ import {
   type DrawPhase,
 } from './progress';
 import { FOLLOW_UPS, buildFollowUpBody, buildGenerateBody, type FollowUp } from './drawRequest';
-import { openDrawStream, replayReasonSentence } from './drawStream';
+import {
+  openDrawStream,
+  replayFollowUpSentence,
+  replayReasonSentence,
+} from './drawStream';
 import { runSelftest, type SelftestResult } from './selftest';
 import './App.css';
 
@@ -43,6 +47,7 @@ const EMPTY_META: DrawMeta = {
   pose: null,
   replay: false,
   replayReason: null,
+  replayFace: null,
 };
 
 function isSelftestMode(): boolean {
@@ -159,6 +164,26 @@ function DoodleApp() {
         // applied with the drawing on the stage so the old badge stays until
         // a new drawing replaces it.
         const responseMeta = readDrawMeta(response.headers);
+
+        // A follow-up replay with no stored face placed cannot replace the
+        // visitor's drawing: keep the last complete drawing and say why.
+        if (
+          options.restoreSvg &&
+          responseMeta.replay &&
+          !responseMeta.replayFace
+        ) {
+          response.body.cancel().catch(() => {});
+          setSvg(options.restoreSvg);
+          const completeMs = Math.round(performance.now() - startedAt);
+          setHud((current) => ({ ...current, completeMs }));
+          setStatus(
+            `${replayFollowUpSentence(null)} ${replayReasonSentence(
+              responseMeta.replayReason,
+            )}`,
+          );
+          return;
+        }
+
         let metaCommitted = false;
         const commitMeta = () => {
           if (metaCommitted) return;
@@ -312,9 +337,13 @@ function DoodleApp() {
       <div className="stage" aria-label="Generated character">
         {meta.replay ? (
           <>
-            <span className="replay-badge">Recorded example (replay)</span>
+            <span className="replay-badge">
+              {meta.replayFace ? 'Replay (stored face)' : 'Recorded example (replay)'}
+            </span>
             <span className="replay-reason">
-              {replayReasonSentence(meta.replayReason)}
+              {meta.replayFace
+                ? replayFollowUpSentence(meta.replayFace)
+                : replayReasonSentence(meta.replayReason)}
             </span>
           </>
         ) : null}

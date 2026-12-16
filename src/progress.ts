@@ -5,12 +5,16 @@
 
 export type DrawPhase = 'waiting' | 'drawing' | 'finishing';
 
+import { REPLAY_FACE_HEADER } from './server/replayDrawing';
+
 export type DrawMeta = {
   model: string | null;
   attempts: number | null;
   pose: string | null;
   replay: boolean;
   replayReason: string | null;
+  /** Stored expression placed on the caller's drawing for a replay follow-up. */
+  replayFace: string | null;
 };
 
 export const MODEL_HEADER = 'x-doodle-model';
@@ -65,6 +69,9 @@ export function readDrawMeta(headers: HeaderReader): DrawMeta {
   const replayReason = replay
     ? headers.get(REPLAY_REASON_HEADER)?.trim() || null
     : null;
+  const replayFace = replay
+    ? headers.get(REPLAY_FACE_HEADER)?.trim() || null
+    : null;
 
   return {
     model,
@@ -72,6 +79,7 @@ export function readDrawMeta(headers: HeaderReader): DrawMeta {
     pose,
     replay,
     replayReason,
+    replayFace,
   };
 }
 

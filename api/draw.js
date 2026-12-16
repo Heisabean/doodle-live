@@ -952,6 +952,34 @@ function findFace(svg) {
 		mouthInnerEnd: mouth.innerEnd
 	};
 }
+/**
+* Apply an expression recipe to a drawing: replace ONLY the contents of
+* <g id="eyes"> and <g id="mouth">, placed on the drawing's own face. Returns
+* null when no face frame can be found. Applying the same or another
+* expression again never drifts.
+*/
+function applyExpression(svg, expression) {
+	let current = svg;
+	for (let pass = 0; pass < 4; pass += 1) {
+		const face = findFace(current);
+		if (!face) return pass === 0 ? null : current;
+		const elements = expressionElements(expression, face.transform);
+		const replacements = [{
+			start: face.eyesInnerStart,
+			end: face.eyesInnerEnd,
+			text: `\n${elements.eyes.join("\n")}\n`
+		}, {
+			start: face.mouthInnerStart,
+			end: face.mouthInnerEnd,
+			text: `\n${elements.mouth.join("\n")}\n`
+		}].sort((left, right) => right.start - left.start);
+		let next = current;
+		for (const replacement of replacements) next = next.slice(0, replacement.start) + replacement.text + next.slice(replacement.end);
+		if (next === current) return current;
+		current = next;
+	}
+	return current;
+}
 function groupLines(svg, id) {
 	const range = groupRange(svg, id);
 	if (!range) throw new Error(`Missing group ${id} in hero SVG.`);
@@ -1201,6 +1229,53 @@ function buildPoseSketch(poseKey, expression = "grumpy", random = Math.random) {
 		"</g>",
 		"</svg>"
 	].join("\n");
+}
+// src/server/replayDrawing.ts
+/**
+* Replay drawings shared by the draw function and the page.
+*
+* When no live edit can be made, an expression follow-up (Smirk, Grumpy) still
+* shows the caller's previous drawing with the requested stored recipe placed
+* on its face. A fresh request (or a follow-up whose face cannot be found)
+* falls back to the recorded hero example with no face.
+*
+* This module is bundled for the page as well as the function, so it stays
+* pure and browser-safe: no Node APIs and no regex lookbehind.
+*/
+/** Response header naming the stored expression placed on a replay drawing. */
+var REPLAY_FACE_HEADER = "x-doodle-replay-face";
+/**
+* Choose the drawing to stream when no live edit can be made. Accepts the
+* request body as sent by the page (`input` and optional `previousSvg`), or
+* the same fields resolved on the server. A drawing serialized by the browser
+* is accepted as-is.
+*/
+function buildReplayDrawing(body) {
+	if (!body || typeof body !== "object") return {
+		svg: HERO_CAT_SVG,
+		face: null
+	};
+	const record = body;
+	const input = typeof record.input === "string" ? record.input : "";
+	const previousSvg = typeof record.previousSvg === "string" ? record.previousSvg : null;
+	if (!previousSvg) return {
+		svg: HERO_CAT_SVG,
+		face: null
+	};
+	const expression = readExpression(input);
+	if (!expression) return {
+		svg: HERO_CAT_SVG,
+		face: null
+	};
+	const svg = applyExpression(previousSvg, expression);
+	if (!svg) return {
+		svg: HERO_CAT_SVG,
+		face: null
+	};
+	return {
+		svg,
+		face: expression
+	};
 }
 // src/server/draw.ts
 /**
@@ -1502,11 +1577,17 @@ function logFallback(reason, status) {
 	console.warn(`[draw] fallback replay reason=${reason} status=${status}`);
 }
 /**
-* Stream the recorded example one line (one complete element) at a time, so
-* the outline/head arrives first just like a live model stream.
+* Stream a replay drawing one line (one complete element) at a time, so the
+* outline/head arrives first just like a live model stream. Expression
+* follow-ups stream the caller's previous drawing with the stored recipe on
+* its face and carry `x-doodle-replay-face`.
 */
-function replayResponse(request, reason) {
-	const chunks = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\" width=\"512\" height=\"512\">\n<g id=\"head\">\n<path d=\"M256 92 C176 92 128 152 126 224 C124 300 180 336 256 336 C332 336 388 300 386 224 C384 152 336 92 256 92 Z\" fill=\"#f2c14e\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M168 108 C160 84 158 62 172 56 C188 50 204 72 208 92\" fill=\"#f2c14e\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M344 108 C352 84 354 62 340 56 C324 50 308 72 304 92\" fill=\"#f2c14e\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M180 112 C174 92 172 74 180 70 C190 66 200 84 202 98\" fill=\"#e58a8a\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M332 112 C338 92 340 74 332 70 C322 66 312 84 310 98\" fill=\"#e58a8a\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M256 120 C196 120 158 168 156 228 C154 288 200 316 256 316 C312 316 358 288 356 228 C354 168 316 120 256 120 Z\" fill=\"#9aa0aa\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M150 210 C140 176 142 140 164 128 C186 116 208 132 214 150\" fill=\"none\" stroke=\"#e0a92e\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M362 210 C372 176 370 140 348 128 C326 116 304 132 298 150\" fill=\"none\" stroke=\"#e0a92e\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M226 150 C238 142 274 142 286 150\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M248 232 L264 232 L256 244 Z\" fill=\"#e58a8a\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n</g>\n<g id=\"body\">\n<path d=\"M256 312 C196 312 158 348 156 396 C154 440 196 462 256 462 C316 462 358 440 356 396 C354 348 316 312 256 312 Z\" fill=\"#f2c14e\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M256 318 L256 458\" fill=\"none\" stroke=\"#e0a92e\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M226 340 C220 380 220 420 226 452\" fill=\"none\" stroke=\"#e0a92e\" stroke-width=\"5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M286 340 C292 380 292 420 286 452\" fill=\"none\" stroke=\"#e0a92e\" stroke-width=\"5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<circle cx=\"256\" cy=\"356\" r=\"7\" fill=\"#e0a92e\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<circle cx=\"256\" cy=\"398\" r=\"7\" fill=\"#e0a92e\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n</g>\n<g id=\"eyes\">\n<path d=\"M196 200 C208 194 226 194 236 200\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M276 196 C288 188 304 188 316 194\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M202 214 C212 210 224 210 232 214\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M280 214 C288 210 300 210 310 214\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<circle cx=\"222\" cy=\"212\" r=\"6\" fill=\"#2b2b2b\"/>\n<circle cx=\"302\" cy=\"212\" r=\"6\" fill=\"#2b2b2b\"/>\n</g>\n<g id=\"mouth\">\n<path d=\"M228 270 C244 262 268 264 284 256\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M240 280 C250 276 262 274 272 276\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n</g>\n<g id=\"limbs\">\n<path d=\"M196 448 C190 468 196 486 210 486 C224 486 228 470 226 452\" fill=\"#9aa0aa\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M316 448 C322 468 316 486 302 486 C288 486 284 470 286 452\" fill=\"#9aa0aa\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M356 400 C390 404 404 428 396 448 C390 462 376 460 372 448\" fill=\"#9aa0aa\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M158 372 C142 380 140 396 150 402\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n</g>\n</svg>".match(/[^\n]*\n|[^\n]+$/g) ?? ["<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\" width=\"512\" height=\"512\">\n<g id=\"head\">\n<path d=\"M256 92 C176 92 128 152 126 224 C124 300 180 336 256 336 C332 336 388 300 386 224 C384 152 336 92 256 92 Z\" fill=\"#f2c14e\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M168 108 C160 84 158 62 172 56 C188 50 204 72 208 92\" fill=\"#f2c14e\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M344 108 C352 84 354 62 340 56 C324 50 308 72 304 92\" fill=\"#f2c14e\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M180 112 C174 92 172 74 180 70 C190 66 200 84 202 98\" fill=\"#e58a8a\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M332 112 C338 92 340 74 332 70 C322 66 312 84 310 98\" fill=\"#e58a8a\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M256 120 C196 120 158 168 156 228 C154 288 200 316 256 316 C312 316 358 288 356 228 C354 168 316 120 256 120 Z\" fill=\"#9aa0aa\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M150 210 C140 176 142 140 164 128 C186 116 208 132 214 150\" fill=\"none\" stroke=\"#e0a92e\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M362 210 C372 176 370 140 348 128 C326 116 304 132 298 150\" fill=\"none\" stroke=\"#e0a92e\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M226 150 C238 142 274 142 286 150\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M248 232 L264 232 L256 244 Z\" fill=\"#e58a8a\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n</g>\n<g id=\"body\">\n<path d=\"M256 312 C196 312 158 348 156 396 C154 440 196 462 256 462 C316 462 358 440 356 396 C354 348 316 312 256 312 Z\" fill=\"#f2c14e\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M256 318 L256 458\" fill=\"none\" stroke=\"#e0a92e\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M226 340 C220 380 220 420 226 452\" fill=\"none\" stroke=\"#e0a92e\" stroke-width=\"5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M286 340 C292 380 292 420 286 452\" fill=\"none\" stroke=\"#e0a92e\" stroke-width=\"5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<circle cx=\"256\" cy=\"356\" r=\"7\" fill=\"#e0a92e\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<circle cx=\"256\" cy=\"398\" r=\"7\" fill=\"#e0a92e\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n</g>\n<g id=\"eyes\">\n<path d=\"M196 200 C208 194 226 194 236 200\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M276 196 C288 188 304 188 316 194\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M202 214 C212 210 224 210 232 214\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M280 214 C288 210 300 210 310 214\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<circle cx=\"222\" cy=\"212\" r=\"6\" fill=\"#2b2b2b\"/>\n<circle cx=\"302\" cy=\"212\" r=\"6\" fill=\"#2b2b2b\"/>\n</g>\n<g id=\"mouth\">\n<path d=\"M228 270 C244 262 268 264 284 256\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M240 280 C250 276 262 274 272 276\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n</g>\n<g id=\"limbs\">\n<path d=\"M196 448 C190 468 196 486 210 486 C224 486 228 470 226 452\" fill=\"#9aa0aa\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M316 448 C322 468 316 486 302 486 C288 486 284 470 286 452\" fill=\"#9aa0aa\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M356 400 C390 404 404 428 396 448 C390 462 376 460 372 448\" fill=\"#9aa0aa\" stroke=\"#2b2b2b\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n<path d=\"M158 372 C142 380 140 396 150 402\" fill=\"none\" stroke=\"#2b2b2b\" stroke-width=\"5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n</g>\n</svg>"];
+function replayResponse(request, reason, drawing = {
+	svg: HERO_CAT_SVG,
+	face: null
+}) {
+	const source = drawing.svg;
+	const chunks = source.match(/[^\n]*\n|[^\n]+$/g) ?? [source];
 	const delay = getReplayDelay();
 	const encoder = new TextEncoder();
 	const stream = new ReadableStream({ async start(controller) {
@@ -1523,15 +1604,17 @@ function replayResponse(request, reason) {
 			} catch {}
 		}
 	} });
+	const headers = {
+		"content-type": "text/plain; charset=utf-8",
+		"cache-control": "no-store",
+		"x-accel-buffering": "no",
+		[REPLAY_HEADER]: "1",
+		[REPLAY_REASON_HEADER]: reason
+	};
+	if (drawing.face) headers[REPLAY_FACE_HEADER] = drawing.face;
 	return new Response(stream, {
 		status: 200,
-		headers: {
-			"content-type": "text/plain; charset=utf-8",
-			"cache-control": "no-store",
-			"x-accel-buffering": "no",
-			[REPLAY_HEADER]: "1",
-			[REPLAY_REASON_HEADER]: reason
-		}
+		headers
 	});
 }
 function jsonResponse(status, payload) {
@@ -1726,7 +1809,10 @@ async function POST(request) {
 	}
 	const fallback = (reason, status = 0) => {
 		logFallback(reason, status);
-		return replayResponse(request, reason);
+		return replayResponse(request, reason, buildReplayDrawing({
+			input,
+			previousSvg
+		}));
 	};
 	if (shouldReplay(request)) return fallback("forced");
 	const apiKey = process.env.FIREWORKS_API_KEY;

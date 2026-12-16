@@ -15,13 +15,16 @@ let responder: Responder;
 let container: HTMLDivElement;
 let root: Root;
 
-function completeResponse(headers: Record<string, string> = {}): Response {
+function completeResponse(
+  headers: Record<string, string> = {},
+  svg = HERO_CAT_SVG,
+): Response {
   const encoder = new TextEncoder();
-  const mid = Math.floor(HERO_CAT_SVG.length / 2);
+  const mid = Math.floor(svg.length / 2);
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(encoder.encode(HERO_CAT_SVG.slice(0, mid)));
-      controller.enqueue(encoder.encode(HERO_CAT_SVG.slice(mid)));
+      controller.enqueue(encoder.encode(svg.slice(0, mid)));
+      controller.enqueue(encoder.encode(svg.slice(mid)));
       controller.close();
     },
   });
@@ -361,5 +364,69 @@ describe('App replay fallback', () => {
     await click('Grumpy');
     expect(calls).toHaveLength(3);
     expect(calls[2]!.body.previousSvg).toContain('M256 92');
+  });
+});
+
+describe('App follow-ups when no live edit can be made', () => {
+  it('keeps the drawing when a follow-up comes back as a plain recorded example', async () => {
+    responder = () => completeResponse();
+    await submitPrompt();
+    expect(container.querySelector('.svg-host')!.innerHTML).toContain('M256 92');
+
+    responder = () =>
+      completeResponse({
+        'x-doodle-replay': '1',
+        'x-doodle-replay-reason': 'no-key',
+      });
+    await click('Smirk');
+    await waitFor(() => container.textContent!.includes('kept'));
+
+    // The recorded example must not replace the visitor's drawing.
+    expect(container.querySelector('.svg-host')!.innerHTML).toContain('M256 92');
+    expect(container.textContent).toContain('your drawing was kept');
+    expect(container.textContent).toContain('not configured');
+    expect(container.textContent).not.toContain('Recorded example (replay)');
+    expect(button('Smirk').disabled).toBe(false);
+  });
+
+  it('shows the last drawing with the stored face when the firewall answers 429', async () => {
+    responder = () => completeResponse();
+    await submitPrompt();
+    expect(container.querySelector('.svg-host')!.innerHTML).toContain('M256 92');
+
+    const beforeHtml = container.querySelector('.svg-host')!.innerHTML;
+    responder = () => new Response('rate limited', { status: 429 });
+    await click('Smirk');
+    await waitFor(() => container.textContent!.includes('Complete.'));
+
+    expect(container.querySelector('.svg-host svg')).not.toBeNull();
+    expect(container.textContent).toContain('Replay (stored face)');
+    expect(container.querySelector('.replay-reason')!.textContent).toContain(
+      'stored smirk face',
+    );
+    const afterHtml = container.querySelector('.svg-host')!.innerHTML;
+    // The face changed and the rest of the visitor's drawing is unchanged.
+    expect(afterHtml).not.toBe(beforeHtml);
+    expect(afterHtml).toContain('M256 92');
+    expect(afterHtml).not.toContain('Recorded example (replay)');
+  });
+
+  it('keeps a faceless drawing instead of playing the recorded example', async () => {
+    const faceless =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><g id="head"><path d="M10 10 L20 20 Z"/></g><g id="body"><path d="M30 30 L40 40 Z"/></g><g id="eyes"></g><g id="mouth"></g><g id="limbs"><path d="M50 50 L60 60 Z"/></g></svg>';
+    responder = () => completeResponse({}, faceless);
+    await submitPrompt();
+    expect(container.querySelector('.svg-host')!.innerHTML).toContain('M10 10');
+
+    responder = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    await click('Smirk');
+    await waitFor(() => container.textContent!.includes('kept'));
+
+    expect(container.querySelector('.svg-host')!.innerHTML).toContain('M10 10');
+    expect(container.textContent).toContain('your drawing was kept');
+    expect(container.textContent).toContain('could not be reached');
+    expect(container.querySelector('.svg-host')!.innerHTML).not.toContain('M256 92');
   });
 });

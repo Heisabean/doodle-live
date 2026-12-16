@@ -5,9 +5,14 @@
  * `x-doodle-replay-reason` headers are passed through as labels.
  */
 import { HERO_CAT_SVG } from './examples/hero-cat';
+import {
+  buildReplayDrawing,
+  REPLAY_FACE_HEADER,
+} from './server/replayDrawing';
 
 export const REPLAY_HEADER = 'x-doodle-replay';
 export const REPLAY_REASON_HEADER = 'x-doodle-replay-reason';
+export { REPLAY_FACE_HEADER };
 export const DEFAULT_REPLAY_REASON = 'unknown';
 export const PAGE_REPLAY_DELAY_MS = 20;
 
@@ -71,6 +76,18 @@ export function replayReasonSentence(reason: string | null | undefined): string 
 }
 
 /**
+ * One sentence for a follow-up that could not be edited live: either the
+ * stored expression was placed on the visitor's drawing, or the drawing was
+ * kept as it is because no face could be found.
+ */
+export function replayFollowUpSentence(face: string | null | undefined): string {
+  if (face) {
+    return `The live edit could not be made, so the stored ${face} face was placed on your drawing instead.`;
+  }
+  return 'The live edit could not be made, so your drawing was kept as it is.';
+}
+
+/**
  * Map an HTTP status from /api/draw to a page-side fallback reason. 429 and
  * 5xx fall back; other statuses (bad requests) return null so the caller
  * shows the error instead.
@@ -116,11 +133,16 @@ export function createRecordedResponse(options: {
   reason?: string | null;
   signal?: AbortSignal;
   delayMs?: number;
+  /** Drawing to stream; defaults to the bundled recorded hero example. */
+  svg?: string;
+  /** Stored expression placed on the drawing, or null. */
+  face?: string | null;
 } = {}): Response {
   const reason = options.reason || DEFAULT_REPLAY_REASON;
   const delay =
     options.delayMs === undefined ? PAGE_REPLAY_DELAY_MS : options.delayMs;
-  const chunks = HERO_CAT_SVG.match(/[^\n]*\n|[^\n]+$/g) ?? [HERO_CAT_SVG];
+  const source = options.svg ?? HERO_CAT_SVG;
+  const chunks = source.match(/[^\n]*\n|[^\n]+$/g) ?? [source];
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({
@@ -144,32 +166,43 @@ export function createRecordedResponse(options: {
     },
   });
 
-  return new Response(stream, {
-    status: 200,
-    headers: {
-      'content-type': 'text/plain; charset=utf-8',
-      'cache-control': 'no-store',
-      [REPLAY_HEADER]: '1',
-      [REPLAY_REASON_HEADER]: reason,
-    },
-  });
+  const headers: Record<string, string> = {
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    [REPLAY_HEADER]: '1',
+    [REPLAY_REASON_HEADER]: reason,
+  };
+  if (options.face) headers[REPLAY_FACE_HEADER] = options.face;
+
+  return new Response(stream, { status: 200, headers });
 }
 
 export type DrawStream = {
   response: Response;
   replay: boolean;
   replayReason: string | null;
+  /** Stored expression placed on the caller's drawing, or null. */
+  replayFace: string | null;
 };
 
 function recordedStream(
   reason: string,
+  body: unknown,
   signal?: AbortSignal,
   delayMs?: number,
 ): DrawStream {
+  const drawing = buildReplayDrawing(body);
   return {
-    response: createRecordedResponse({ reason, signal, delayMs }),
+    response: createRecordedResponse({
+      reason,
+      signal,
+      delayMs,
+      svg: drawing.svg,
+      face: drawing.face,
+    }),
     replay: true,
     replayReason: reason,
+    replayFace: drawing.face,
   };
 }
 
@@ -198,13 +231,23 @@ export async function openDrawStream(
     });
   } catch (error) {
     if (isAbortError(error, options.signal)) throw error;
-    return recordedStream('network', options.signal, options.replayDelayMs);
+    return recordedStream(
+      'network',
+      body,
+      options.signal,
+      options.replayDelayMs,
+    );
   }
 
   if (!response.ok) {
     const reason = fallbackReasonForStatus(response.status);
     if (reason) {
-      return recordedStream(reason, options.signal, options.replayDelayMs);
+      return recordedStream(
+        reason,
+        body,
+        options.signal,
+        options.replayDelayMs,
+      );
     }
     let message = 'Request failed.';
     try {
@@ -218,9 +261,11 @@ export async function openDrawStream(
 
   const replay = response.headers.get(REPLAY_HEADER) === '1';
   const rawReason = response.headers.get(REPLAY_REASON_HEADER)?.trim();
+  const rawFace = response.headers.get(REPLAY_FACE_HEADER)?.trim();
   return {
     response,
     replay,
     replayReason: replay ? rawReason || DEFAULT_REPLAY_REASON : null,
+    replayFace: replay ? rawFace || null : null,
   };
 }

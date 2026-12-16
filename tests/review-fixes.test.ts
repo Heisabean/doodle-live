@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   POST,
   RATE_LIMIT_MAX,
+  REPLAY_FACE_HEADER,
   REPLAY_HEADER,
   REPLAY_REASON_HEADER,
   mentionsCat,
   resetRateLimit,
 } from '../src/server/draw';
 import { FOLLOW_UPS } from '../src/drawRequest';
-import { readExpression } from '../src/server/rig';
+import { applyExpression, readExpression } from '../src/server/rig';
 import { HERO_CAT_SVG } from '../src/examples/hero-cat';
 
 const originalFetch = globalThis.fetch;
@@ -235,5 +236,71 @@ describe('Smirk and Grumpy request text', () => {
     }
     expect(readExpression(FOLLOW_UPS[0]!.input)).toBe('smirk');
     expect(readExpression(FOLLOW_UPS[1]!.input)).toBe('grumpy');
+  });
+});
+
+function followUpRequest(input: string, previousSvg: string, ip: string) {
+  return new Request('http://localhost/api/draw', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-forwarded-for': ip,
+    },
+    body: JSON.stringify({ input, previousSvg }),
+  });
+}
+
+const NO_FACE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><g id="head"><path d="M10 10 L20 20 Z"/></g></svg>';
+
+describe('replay for an expression follow-up', () => {
+  it('puts the stored face on the previous drawing', async () => {
+    process.env.DRAW_REPLAY = '1';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+
+    const response = await POST(
+      followUpRequest('same character, now smirking', HERO_CAT_SVG, '203.0.113.201'),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(response.headers.get(REPLAY_FACE_HEADER)).toBe('smirk');
+    await expect(response.text()).resolves.toBe(
+      applyExpression(HERO_CAT_SVG, 'smirk'),
+    );
+  });
+
+  it('does the same when the key is no longer accepted', async () => {
+    process.env.FIREWORKS_API_KEY = 'test-key';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+    const fetchMock = vi.fn(async () => new Response('unauthorized', { status: 401 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await POST(
+      followUpRequest('same character, now grumpy', HERO_CAT_SVG, '203.0.113.202'),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(response.headers.get(REPLAY_REASON_HEADER)).toBe('key-rejected');
+    expect(response.headers.get(REPLAY_FACE_HEADER)).toBe('grumpy');
+    await expect(response.text()).resolves.toBe(
+      applyExpression(HERO_CAT_SVG, 'grumpy'),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers with the plain recorded example when it cannot place a face', async () => {
+    process.env.DRAW_REPLAY = '1';
+    process.env.DRAW_REPLAY_DELAY_MS = '0';
+
+    const response = await POST(
+      followUpRequest('same character, now smirking', NO_FACE_SVG, '203.0.113.203'),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(REPLAY_HEADER)).toBe('1');
+    expect(response.headers.get(REPLAY_FACE_HEADER)).toBeNull();
+    await expect(response.text()).resolves.toBe(HERO_CAT_SVG);
   });
 });
